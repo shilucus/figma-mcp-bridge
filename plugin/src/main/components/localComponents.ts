@@ -1,3 +1,4 @@
+import { safeReadVariantProperties } from "../document/serializeNode";
 import type { OperationInput } from "../registry";
 
 const DEFAULT_LIMIT = 200;
@@ -10,6 +11,7 @@ type ComponentSummary = {
   pageName: string;
   componentSetId: string | null;
   variantProperties: Record<string, string> | null;
+  variantPropertiesError?: string;
 };
 
 type ComponentSetSummary = {
@@ -87,6 +89,7 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
         continue;
       }
       const parentIsSet = node.parent?.type === "COMPONENT_SET";
+      const vp = safeReadVariantProperties(node);
       components.push({
         id: node.id,
         name: node.name,
@@ -94,7 +97,8 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
         pageId: page.id,
         pageName: page.name,
         componentSetId: parentIsSet && node.parent ? node.parent.id : null,
-        variantProperties: "variantProperties" in node ? node.variantProperties : null,
+        variantProperties: vp.variantProperties ?? null,
+        ...(vp.variantPropertiesError ? { variantPropertiesError: vp.variantPropertiesError } : {}),
       });
     }
   }

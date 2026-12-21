@@ -111,6 +111,7 @@ export type SerializedNode = {
   componentPropertyDefinitions?: Record<string, SerializedPropertyDefinition>;
   componentPropertyDefinitionsError?: string;
   variantProperties?: Record<string, string>;
+  variantPropertiesError?: string;
   mainComponentId?: string;
   componentProperties?: Record<string, SerializedComponentProperty>;
   componentPropertiesError?: string;
@@ -188,6 +189,19 @@ export const safeReadPropertyDefinitions = (
   } catch (err) {
     return {
       componentPropertyDefinitionsError: err instanceof Error ? err.message : String(err),
+    };
+  }
+};
+
+/** Reads `component.variantProperties` safely so broken component sets cannot crash traversal. */
+export const safeReadVariantProperties = (
+  node: ComponentNode
+): Pick<SerializedNode, "variantProperties" | "variantPropertiesError"> => {
+  try {
+    return node.variantProperties ? { variantProperties: node.variantProperties } : {};
+  } catch (err) {
+    return {
+      variantPropertiesError: err instanceof Error ? err.message : String(err),
     };
   }
 };
@@ -311,7 +325,7 @@ const serializeDesignSystemStyles = async (
 
 /**
  * Figma throws when reading `componentPropertyDefinitions` on a variant, or when
- * reading `componentProperties` on an instance whose component set has errors.
+ * reading `componentProperties` / `variantProperties` on nodes whose component set has errors.
  */
 const serializeComponentData = async (node: SerializableNode): Promise<Partial<SerializedNode>> => {
   switch (node.type) {
@@ -324,7 +338,7 @@ const serializeComponentData = async (node: SerializableNode): Promise<Partial<S
       const isVariant = node.parent?.type === "COMPONENT_SET";
       return {
         description: node.description || undefined,
-        variantProperties: node.variantProperties ?? undefined,
+        ...safeReadVariantProperties(node),
         ...(isVariant ? {} : safeReadPropertyDefinitions(node)),
       };
     }

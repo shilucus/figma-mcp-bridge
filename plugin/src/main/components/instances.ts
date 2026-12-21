@@ -20,6 +20,14 @@ const describeOptions = (axes: VariantAxes) =>
     .map(([axis, values]) => `${axis}: ${values.join(" | ")}`)
     .join("; ");
 
+const readChildVariantProperties = (node: ComponentNode): Record<string, string> | null => {
+  try {
+    return node.variantProperties;
+  } catch {
+    return null;
+  }
+};
+
 /** Picks the variant of `set` matching every `axis: value` pair. */
 const pickVariant = (set: ComponentSetNode, variant: Record<string, string>, toolName: string) => {
   const axes = variantAxes(set);
@@ -33,7 +41,9 @@ const pickVariant = (set: ComponentSetNode, variant: Record<string, string>, too
   const match = set.children.find(
     (child): child is ComponentNode =>
       child.type === "COMPONENT" &&
-      Object.entries(variant).every(([axis, value]) => child.variantProperties?.[axis] === value)
+      Object.entries(variant).every(
+        ([axis, value]) => readChildVariantProperties(child)?.[axis] === value
+      )
   );
   if (!match) {
     throw new Error(

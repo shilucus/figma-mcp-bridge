@@ -1,3 +1,4 @@
+import { safeReadVariantProperties } from "../document/serializeNode";
 import { requireFigmaDesign } from "../figma/editor";
 import { getParentNodeById, getSceneNodeById } from "../figma/lookup";
 import { placeAfterSource } from "../figma/placement";
@@ -205,7 +206,7 @@ export const createVariantMatrix = async ({
     variants: set.children.map((variant) => ({
       nodeId: variant.id,
       nodeName: variant.name,
-      ...(variant.type === "COMPONENT" ? { variantProperties: variant.variantProperties } : {}),
+      ...(variant.type === "COMPONENT" ? safeReadVariantProperties(variant) : {}),
       x: variant.x,
       y: variant.y,
     })),

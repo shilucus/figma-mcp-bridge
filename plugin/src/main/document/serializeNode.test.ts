@@ -309,6 +309,26 @@ describe("serializeNode", () => {
       },
     });
   });
+
+  test("degrades gracefully when a component's variantProperties getter throws", async () => {
+    const brokenVariant = {
+      id: "4:9",
+      name: "Broken=Variant",
+      type: "COMPONENT",
+      visible: true,
+      description: "",
+      parent: { id: "4:8", type: "COMPONENT_SET" },
+      get variantProperties(): never {
+        throw new Error("Component set for node has existing errors");
+      },
+    };
+    const serialized = await serializeOnPage(brokenVariant);
+    expect(serialized).toMatchObject({
+      id: "4:9",
+      variantPropertiesError: "Component set for node has existing errors",
+    });
+    expect(serialized?.variantProperties).toBeUndefined();
+  });
 });
 
 describe("serializeWithDepth", () => {
