@@ -3,7 +3,7 @@ import { setEffects } from "./appearance/effects";
 import { clearPaints, setGradientFill, setSolidFill } from "./appearance/fills";
 import { setStrokeProperties } from "./appearance/strokes";
 import { createComponentFromNode } from "./components/fromNode";
-import { createInstance, setInstanceProperties } from "./components/instances";
+import { createInstance, detachInstance, setInstanceProperties, swapComponent } from "./components/instances";
 import {
   addComponentProperty,
   deleteComponentProperty,
@@ -12,7 +12,8 @@ import {
 import { combineAsVariants, createVariantMatrix } from "./components/variants";
 import { getDesignContext, getDocument, getNode } from "./document/inspect";
 import { getLayoutTree } from "./document/layoutTree";
-import { createPage, getMetadata } from "./document/pages";
+import { createPage, getMetadata, navigateToPage } from "./document/pages";
+import { getAnnotations, searchNodes } from "./document/search";
 import { getScreenshot } from "./document/screenshot";
 import { createConnector } from "./figjam/connectors";
 import { createShapeWithText } from "./figjam/shapesWithText";
@@ -69,6 +70,7 @@ import {
 } from "./variables/authoring";
 import { bindVariables, setVariableMode } from "./variables/bindings";
 import { getVariableDefs } from "./variables/collections";
+import { exportTokens } from "./variables/exportTokens";
 
 /**
  * - `read`: inspects the document; allowed everywhere.
@@ -95,7 +97,10 @@ export const registry = {
   get_layout_tree: { access: "read", run: getLayoutTree },
   get_screenshot: { access: "read", run: getScreenshot },
   get_metadata: { access: "read", run: getMetadata },
+  search_nodes: { access: "read", run: searchNodes },
+  get_annotations: { access: "read", run: getAnnotations },
   create_page: { access: "write", run: createPage },
+  navigate_to_page: { access: "session", run: navigateToPage },
 
   // nodes
   create_frame: { access: "write", run: createFrame },
@@ -141,6 +146,7 @@ export const registry = {
 
   // variables
   get_variable_defs: { access: "read", run: getVariableDefs },
+  export_tokens: { access: "read", run: exportTokens },
   create_variable_collection: { access: "write", run: createVariableCollection },
   update_variable_collection: { access: "write", run: updateVariableCollection },
   create_variables: { access: "write", run: createVariables },
@@ -163,6 +169,8 @@ export const registry = {
   delete_component_property: { access: "write", run: deleteComponentProperty },
   create_instance: { access: "write", run: createInstance },
   set_instance_properties: { access: "write", run: setInstanceProperties },
+  swap_component: { access: "write", run: swapComponent },
+  detach_instance: { access: "write", run: detachInstance },
 
   // prototype
   get_prototype_connections: { access: "read", run: getPrototypeConnections },

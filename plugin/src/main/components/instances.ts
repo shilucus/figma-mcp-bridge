@@ -197,3 +197,48 @@ export const setInstanceProperties = async ({
     };
   });
 };
+
+/** Replaces an instance's main component with another local component. */
+export const swapComponent = async ({ nodeIds, params }: OperationInput<"swap_component">) => {
+  const toolName = "swap_component";
+  requireFigmaDesign(toolName);
+  const instanceId = nodeIds[0];
+  if (!instanceId) {
+    throw new Error(`nodeId is required for ${toolName}`);
+  }
+  const node = await getSceneNodeById(instanceId);
+  if (node.type !== "INSTANCE") {
+    throw new Error(`${toolName}: ${instanceId} is a ${node.type}, not an INSTANCE`);
+  }
+  const component = await getSceneNodeById(params.targetComponentId);
+  if (component.type !== "COMPONENT") {
+    throw new Error(
+      `${toolName}: ${params.targetComponentId} is a ${component.type}, not a COMPONENT`
+    );
+  }
+  node.swapComponent(component);
+  return {
+    id: node.id,
+    name: node.name,
+    componentId: component.id,
+    componentName: component.name,
+  };
+};
+
+/** Detaches one or more instances into regular frames. */
+export const detachInstance = async ({ nodeIds }: OperationInput<"detach_instance">) => {
+  const toolName = "detach_instance";
+  requireFigmaDesign(toolName);
+  return runBatch(toolName, nodeIds, async (nodeId) => {
+    const node = await getSceneNodeById(nodeId);
+    if (node.type !== "INSTANCE") {
+      throw new Error(`${toolName}: ${nodeId} is a ${node.type}, not an INSTANCE`);
+    }
+    const frame = node.detachInstance();
+    return {
+      id: nodeId,
+      newId: frame.id,
+      name: frame.name,
+    };
+  });
+};

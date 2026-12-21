@@ -1784,8 +1784,41 @@ const animationStyleDataInput = z
     { message: 'animationStyleData with type "CUSTOM" accepts only timelineOffset' }
   );
 
+export const navigateToPageShape = z.object({
+  pageId: createFigmaNodeIdSchema()
+    .optional()
+    .describe("Target PAGE node ID to switch to (provide pageId or pageName)."),
+  pageName: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Exact target page name to switch to (provide pageId or pageName)."),
+  fileKey: fileKeyField,
+});
+
+export const navigateToPageInput = navigateToPageShape.refine(
+  (value) => value.pageId !== undefined || value.pageName !== undefined,
+  "Either pageId or pageName is required"
+);
+
+export const detachInstanceShape = z.object({
+  nodeId: createFigmaNodeIdSchema()
+    .optional()
+    .describe("Single INSTANCE node ID to detach. Provide nodeId or nodeIds."),
+  nodeIds: z
+    .array(createFigmaNodeIdSchema())
+    .min(1)
+    .optional()
+    .describe("Batch of INSTANCE node IDs to detach. Provide nodeId or nodeIds."),
+  fileKey: fileKeyField,
+});
+
 export const toolInputSchemas = {
   get_document: z.object({
+    includeHidden: z
+      .boolean()
+      .optional()
+      .describe("When true, include children with visible=false (default false)."),
     fileKey: fileKeyField,
   }),
 
@@ -1803,6 +1836,18 @@ export const toolInputSchemas = {
     nodeId: createFigmaNodeIdSchema().describe(
       "The node ID to fetch. Accepts top-level IDs like '4029:12345' and instance-child IDs like 'I12740:17806;12740:17793'."
     ),
+    depth: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        "Maximum traversal depth below the node. Defaults to 1 when a node has >100 direct children, otherwise full depth."
+      ),
+    includeHidden: z
+      .boolean()
+      .optional()
+      .describe("When true, include children with visible=false (default false)."),
     includePrototype: z
       .boolean()
       .optional()
@@ -1878,8 +1923,82 @@ export const toolInputSchemas = {
       .number()
       .optional()
       .describe("How many levels deep to traverse the node tree (default 2)"),
+    includeHidden: z
+      .boolean()
+      .optional()
+      .describe("When true, include children with visible=false (default false)."),
+    dedupeStyles: z
+      .boolean()
+      .optional()
+      .describe(
+        "When true, extracts repeated fills/strokes arrays into a top-level globalVars.styles map referenced by short ids (s1, s2, ...) to reduce tokens."
+      ),
+    dedupeComponents: z
+      .boolean()
+      .optional()
+      .describe(
+        "When true, serializes INSTANCE nodes compactly with overrides and emits each unique main component once in a top-level componentDefs map."
+      ),
     fileKey: fileKeyField,
   }),
+
+  search_nodes: z.object({
+    nodeId: createFigmaNodeIdSchema()
+      .optional()
+      .describe("Optional root node ID to search within; defaults to the current page."),
+    query: z
+      .string()
+      .optional()
+      .describe("Case-insensitive substring matched against node names."),
+    types: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("Optional list of Figma node types to match, e.g. ['TEXT', 'FRAME']."),
+    includeHidden: z
+      .boolean()
+      .optional()
+      .describe("When true, also traverse hidden layers (default false)."),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe("Maximum number of matches to return (default 50)."),
+    fileKey: fileKeyField,
+  }),
+
+  get_annotations: z.object({
+    nodeId: createFigmaNodeIdSchema()
+      .optional()
+      .describe("Optional root node ID to scan for annotations; defaults to the current page."),
+    fileKey: fileKeyField,
+  }),
+
+  navigate_to_page: navigateToPageInput,
+
+  export_tokens: z.object({
+    format: z
+      .enum(["json", "css"])
+      .optional()
+      .describe("Output format: 'json' (default) or 'css' (:root custom properties)."),
+    modeName: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Optional mode name to export when format is 'css' (defaults to each collection's default mode)."),
+    fileKey: fileKeyField,
+  }),
+
+  swap_component: z.object({
+    nodeId: createFigmaNodeIdSchema().describe("Target INSTANCE node ID to swap."),
+    targetComponentId: createFigmaNodeIdSchema().describe(
+      "Local COMPONENT node ID to swap the instance to."
+    ),
+    fileKey: fileKeyField,
+  }),
+
+  detach_instance: detachInstanceShape.refine(hasNodeTarget, NODE_TARGET_REQUIRED),
 
   get_variable_defs: z.object({
     fileKey: fileKeyField,
@@ -2409,6 +2528,12 @@ const rpcToArgs: Record<
   get_styles: (_nodeIds, params) => ({ ...params }),
   get_metadata: (_nodeIds, params) => ({ ...params }),
   get_design_context: (_nodeIds, params) => ({ ...params }),
+  search_nodes: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
+  get_annotations: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
+  navigate_to_page: (_nodeIds, params) => ({ ...params }),
+  export_tokens: (_nodeIds, params) => ({ ...params }),
+  swap_component: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
+  detach_instance: (nodeIds, params) => ({ nodeIds, ...params }),
   get_variable_defs: (_nodeIds, params) => ({ ...params }),
   get_screenshot: (nodeIds, params) => ({ nodeIds, ...params }),
   set_node_visibility: (_nodeIds, params) => ({ ...params }),

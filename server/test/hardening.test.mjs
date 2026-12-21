@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import http from "node:http";
+import { describe, it } from "node:test";
+import WebSocket from "ws";
+import { isAllowedWsOrigin, verifyBridgeToken } from "../dist/bridge.js";
+import { Leader } from "../dist/leader.js";
+import { validateRpc } from "../dist/schema.js";
+import { VERSION } from "../dist/version.js";
+
+const httpPost = (port, path, body, headers = {}) =>
+  new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+          ...headers,
+        },
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (chunk) => (data += chunk));
+        res.on("end", () => {
+          try {
+            resolve({ status: res.statusCode, body: JSON.parse(data) });
+          } catch {
+            resolve({ status: res.statusCode, body: data });
+          }
+        });
+      }
+    );
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
+  });
+
+const httpGet = (port, path) =>
+  new Promise((resolve, reject) => {
+    const req = http.get({ hostname: "127.0.0.1", port, path }, (res) => {
+      let data = "";
+      res.on("data", (chunk) => (data += chunk));
+      res.on("end", () => {
+        try {
+          resolve({ status: res.statusCode, body: JSON.parse(data) });
+        } catch {
+          resolve({ status: res.statusCode, body: data });
+        }
+      });
+    });
+    req.on("error", reject);
+  });
+
+const attemptWs = (url, headers = {}) =>
+  new Promise((resolve) => {
+    const ws = new WebSocket(url, { headers });
+    let settled = false;
+    ws.on("open", () => {
+      settled = true;
+      ws.close();
+      resolve({ opened: true });
+    });
+    ws.on("unexpected-response", (_req, res) => {
+      settled = true;
+      resolve({ opened: false, status: res.statusCode });
+    });
+    ws.on("error", (err) => {
+      if (!settled) {
+        settled = true;
+        resolve({ opened: false, error: err.message });
+      }
+    });
+  });
+
+const getEphemeralPort = () =>
+  new Promise((resolve, reject) => {
+    const srv = http.createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+    srv.on("error", reject);
+  });
+
+describe("validateRpc schema checks for new and updated tools", () => {
+  it("accepts all 6 new tools", () => {
+    assert.equal(validateRpc("search_nodes", undefined, { query: "btn", types: ["FRAME"] }).error, null);
+    assert.equal(validateRpc("get_annotations", ["1:2"], {}).error, null);
+    assert.equal(validateRpc("navigate_to_page", undefined, { pageName: "Home" }).error, null);
+    assert.equal(validateRpc("export_tokens", undefined, { format: "css", modeName: "Light" }).error, null);
+    const swap = validateRpc("swap_component", ["1:2"], { targetComponentId: "3:4" });
+    assert.equal(swap.error, null);
+    assert.deepEqual(swap.request.nodeIds, ["1:2"]);
+    assert.equal(swap.request.params.targetComponentId, "3:4");
+    const detach = validateRpc("detach_instance", ["1:2", "5:6"], {});
+    assert.equal(detach.error, null);
+    assert.deepEqual(detach.request.nodeIds, ["1:2", "5:6"]);
+  });
+
+  it("rejects navigate_to_page without pageId or pageName", () => {
+    assert.notEqual(validateRpc("navigate_to_page", undefined, {}).error, null);
+  });
+
+  it("accepts new optional flags on get_document, get_node, get_design_context", () => {
+    assert.equal(validateRpc("get_document", undefined, { includeHidden: true }).error, null);
+    assert.equal(validateRpc("get_node", ["1:2"], { depth: 2, includeHidden: true }).error, null);
+    assert.equal(
+      validateRpc("get_design_context", undefined, {
+        depth: 3,
+        includeHidden: true,
+        dedupeStyles: true,
+        dedupeComponents: true,
+      }).error,
+      null
+    );
+  });
+});
+
+describe("security helpers", () => {
+  it("enforces WS origin allowlist", () => {
+    assert.equal(isAllowedWsOrigin(undefined), true);
+    assert.equal(isAllowedWsOrigin("null"), true);
+    assert.equal(isAllowedWsOrigin("https://www.figma.com"), true);
+    assert.equal(isAllowedWsOrigin("https://staging.figma.com"), true);
+    assert.equal(isAllowedWsOrigin("https://evil.example"), false);
+    assert.equal(isAllowedWsOrigin("http://localhost:3000"), false);
+    assert.equal(isAllowedWsOrigin("http://localhost:3000", ["http://localhost:3000"]), true);
+  });
+
+  it("enforces optional timing-safe bridge token", () => {
+    assert.equal(verifyBridgeToken(undefined, undefined), true);
+    assert.equal(verifyBridgeToken("anything", ""), true);
+    assert.equal(verifyBridgeToken("secret-123", "secret-123"), true);
+    assert.equal(verifyBridgeToken("secret-124", "secret-123"), false);
+    assert.equal(verifyBridgeToken("short", "secret-123"), false);
+    assert.equal(verifyBridgeToken(undefined, "secret-123"), false);
+  });
+});
+
+describe("Leader runtime hardening", () => {
+  it("returns version on /ping, rejects evil WS Origin, enforces FIGMA_BRIDGE_TOKEN", async () => {
+    const port = await getEphemeralPort();
+    const prevToken = process.env.FIGMA_BRIDGE_TOKEN;
+    process.env.FIGMA_BRIDGE_TOKEN = "test-secret-token";
+    const leader = new Leader(port, "127.0.0.1");
+    await leader.start();
+
+    try {
+      const ping = await httpGet(port, "/ping");
+      assert.equal(ping.status, 200);
+      assert.equal(ping.body.status, "ok");
+      assert.equal(ping.body.version, VERSION);
+
+      // Evil browser Origin must be rejected on /ws
+      const evilWs = await attemptWs(
+        `ws://127.0.0.1:${port}/ws?fileKey=abc&token=test-secret-token`,
+        { Origin: "https://attacker.example" }
+      );
+      assert.equal(evilWs.opened, false);
+      assert.equal(evilWs.status, 403);
+
+      // Missing/bad token must be rejected on /ws
+      const badTokenWs = await attemptWs(`ws://127.0.0.1:${port}/ws?fileKey=abc&token=wrong`, {
+        Origin: "null",
+      });
+      assert.equal(badTokenWs.opened, false);
+      assert.equal(badTokenWs.status, 403);
+
+      // Valid Figma sandbox Origin + matching token connects and reports pluginVersion
+      const okWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?fileKey=fk-1&fileName=Demo&pluginVersion=0.0.30&token=test-secret-token`,
+        { headers: { Origin: "null" } }
+      );
+      await new Promise((resolve, reject) => {
+        okWs.once("open", resolve);
+        okWs.once("error", reject);
+      });
+
+      // /rpc rejects missing token and accepts matching token
+      const rpcDenied = await httpPost(port, "/rpc", { tool: "list_files" });
+      assert.equal(rpcDenied.status, 403);
+
+      const rpcAllowed = await httpPost(
+        port,
+        "/rpc",
+        { tool: "list_files" },
+        { "x-bridge-token": "test-secret-token" }
+      );
+      assert.equal(rpcAllowed.status, 200);
+      assert.equal(rpcAllowed.body.data.length, 1);
+      assert.equal(rpcAllowed.body.data[0].pluginVersion, "0.0.30");
+
+      okWs.close();
+    } finally {
+      leader.stop();
+      if (prevToken === undefined) {
+        delete process.env.FIGMA_BRIDGE_TOKEN;
+      } else {
+        process.env.FIGMA_BRIDGE_TOKEN = prevToken;
+      }
+    }
+  });
+});

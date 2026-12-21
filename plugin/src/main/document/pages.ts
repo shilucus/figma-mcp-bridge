@@ -33,3 +33,32 @@ export const createPage = async ({ params }: OperationInput<"create_page">) => {
     isCurrentPage: figma.currentPage.id === page.id,
   };
 };
+
+/** Switches the editor's active page by ID or exact name (`dynamic-page` safe). */
+export const navigateToPage = async ({ params }: OperationInput<"navigate_to_page">) => {
+  let target: PageNode | undefined;
+
+  if (params.pageId !== undefined) {
+    const found = await figma.getNodeByIdAsync(params.pageId);
+    if (!found) {
+      throw new Error(`Page not found: ${params.pageId}`);
+    }
+    if (found.type !== "PAGE") {
+      throw new Error(`Node ${params.pageId} is a ${found.type}, not a PAGE`);
+    }
+    target = found;
+  } else if (params.pageName !== undefined) {
+    target = figma.root.children.find((page) => page.name === params.pageName);
+    if (!target) {
+      throw new Error(`Page not found with name: ${params.pageName}`);
+    }
+  } else {
+    throw new Error("Either pageId or pageName is required for navigate_to_page");
+  }
+
+  await figma.setCurrentPageAsync(target);
+  return {
+    id: target.id,
+    name: target.name,
+  };
+};

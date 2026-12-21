@@ -70,6 +70,8 @@ import {
   setFlowStartingPointsInput,
   setLayoutSizingShape,
   clearPaintsShape,
+  detachInstanceShape,
+  navigateToPageShape,
   setImageFillShape,
   toolInputSchemas,
 } from "./schema.js";
@@ -170,8 +172,13 @@ export function registerTools(server: McpServer, node: Node, port: number): void
     "get_document",
     "Get the current Figma/FigJam page document tree. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_document.shape,
-    async ({ fileKey }): Promise<ToolResult> => {
-      return renderResponse(() => node.send("get_document", undefined, fileKey));
+    async ({ includeHidden, fileKey }): Promise<ToolResult> => {
+      if (includeHidden === undefined) {
+        return renderResponse(() => node.send("get_document", undefined, fileKey));
+      }
+      return renderResponse(() =>
+        node.sendWithParams("get_document", undefined, { includeHidden }, fileKey)
+      );
     }
   );
 
@@ -248,16 +255,86 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_design_context",
-    "Get the design context for the current selection or page. Returns a summarized tree structure optimized for understanding the current design context. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
+    "Get the design context for the current selection or page. Returns a summarized tree structure optimized for understanding the current design context. Supports optional includeHidden, dedupeStyles (globalVars), and dedupeComponents (componentDefs + instance overrides) flags. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_design_context.shape,
-    async ({ depth, fileKey }): Promise<ToolResult> => {
+    async ({ depth, includeHidden, dedupeStyles, dedupeComponents, fileKey }): Promise<ToolResult> => {
       const params: PluginParamsMap["get_design_context"] = {};
       if (depth !== undefined && depth > 0) {
         params.depth = depth;
       }
+      if (includeHidden !== undefined) params.includeHidden = includeHidden;
+      if (dedupeStyles !== undefined) params.dedupeStyles = dedupeStyles;
+      if (dedupeComponents !== undefined) params.dedupeComponents = dedupeComponents;
       return renderResponse(() =>
         node.sendWithParams("get_design_context", undefined, params, fileKey)
       );
+    }
+  );
+
+  server.tool(
+    "search_nodes",
+    "Search nodes within the current page or a specific subtree by case-insensitive name substring and/or node types. Returns bounded matches with visibility and bounds.",
+    toolInputSchemas.search_nodes.shape,
+    async ({ nodeId, fileKey, ...params }): Promise<ToolResult> =>
+      renderResponse(() =>
+        node.sendWithParams("search_nodes", nodeId ? [nodeId] : undefined, params, fileKey)
+      )
+  );
+
+  server.tool(
+    "get_annotations",
+    "Read Dev Mode / designer annotations under a node or the current page.",
+    toolInputSchemas.get_annotations.shape,
+    async ({ nodeId, fileKey }): Promise<ToolResult> =>
+      renderResponse(() =>
+        node.sendWithParams("get_annotations", nodeId ? [nodeId] : undefined, {}, fileKey)
+      )
+  );
+
+  server.tool(
+    "navigate_to_page",
+    "Switch the active page in Figma/FigJam by pageId or exact pageName.",
+    navigateToPageShape.shape,
+    async (args): Promise<ToolResult> => {
+      const parsed = parseToolInput(toolInputSchemas.navigate_to_page, args);
+      if (!parsed.success) return parsed.error;
+      const { fileKey, ...params } = parsed.data;
+      return renderResponse(() =>
+        node.sendWithParams("navigate_to_page", undefined, params, fileKey)
+      );
+    }
+  );
+
+  server.tool(
+    "export_tokens",
+    "Export local Figma variables and solid paint styles as nested JSON or CSS :root custom properties. Properly resolves VARIABLE_ALIAS references across all collections.",
+    toolInputSchemas.export_tokens.shape,
+    async ({ format, modeName, fileKey }): Promise<ToolResult> =>
+      renderResponse(() =>
+        node.sendWithParams("export_tokens", undefined, { format, modeName }, fileKey)
+      )
+  );
+
+  server.tool(
+    "swap_component",
+    "Swap an existing INSTANCE node to a different local COMPONENT. Available in Figma Design, not FigJam or Dev Mode.",
+    toolInputSchemas.swap_component.shape,
+    async ({ nodeId, targetComponentId, fileKey }): Promise<ToolResult> =>
+      renderResponse(() =>
+        node.sendWithParams("swap_component", [nodeId], { targetComponentId }, fileKey)
+      )
+  );
+
+  server.tool(
+    "detach_instance",
+    "Detach one or more INSTANCE nodes into regular frames. Available in Figma Design, not FigJam or Dev Mode.",
+    detachInstanceShape.shape,
+    async (args): Promise<ToolResult> => {
+      const parsed = parseToolInput(toolInputSchemas.detach_instance, args);
+      if (!parsed.success) return parsed.error;
+      const { nodeId, nodeIds, fileKey } = parsed.data;
+      const ids = nodeIds ?? (nodeId !== undefined ? [nodeId] : []);
+      return renderResponse(() => node.sendWithParams("detach_instance", ids, {}, fileKey));
     }
   );
 
