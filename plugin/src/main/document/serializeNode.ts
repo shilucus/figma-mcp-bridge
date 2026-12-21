@@ -41,8 +41,10 @@ type SerializedStyles = {
   visible?: boolean;
   fills?: SerializedPaint[] | "mixed";
   fillStyleId?: string | "mixed";
+  fillStyleName?: string;
   strokes?: SerializedPaint[] | "mixed";
   strokeStyleId?: string | "mixed";
+  strokeStyleName?: string;
   strokeWeight?: number | "mixed";
   strokeAlign?: string;
   dashPattern?: number[];
@@ -67,11 +69,27 @@ type SerializedStyles = {
   rotation?: number;
   constraints?: { horizontal: string; vertical: string };
   textStyleId?: string | "mixed";
+  textStyleName?: string;
   effectStyleId?: string;
+  effectStyleName?: string;
   gridStyleId?: string;
   boundVariables?: Record<string, SerializedBinding>;
   explicitVariableModes?: Record<string, SerializedVariableMode>;
   componentPropertyReferences?: Record<string, string>;
+};
+
+export type SerializedTextSegment = {
+  start: number;
+  end: number;
+  characters: string;
+  fontSize?: number | "mixed";
+  fontFamily?: string;
+  fontStyle?: string;
+  fontWeight?: number | "mixed";
+  textDecoration?: string | "mixed";
+  fills?: SerializedPaint[] | "mixed";
+  lineHeight?: { value?: number; unit: string } | "mixed";
+  letterSpacing?: { value: number; unit: string } | "mixed";
 };
 
 type SerializedBounds = {
@@ -87,20 +105,30 @@ export type SerializedNode = {
   type: string;
   bounds?: SerializedBounds;
   characters?: string;
+  textSegments?: SerializedTextSegment[];
   styles?: SerializedStyles;
   description?: string;
   componentPropertyDefinitions?: Record<string, SerializedPropertyDefinition>;
+  componentPropertyDefinitionsError?: string;
   variantProperties?: Record<string, string>;
   mainComponentId?: string;
   componentProperties?: Record<string, SerializedComponentProperty>;
+  componentPropertiesError?: string;
   children?: SerializedNode[];
   childCount?: number;
 };
 
-/** Variable and collection lookups, cached for one serialization request. */
+/** Variable, collection, and style lookups, cached for one serialization request. */
 export type SerializeContext = {
   variable(id: string): Promise<VariableRef>;
   collection(id: string): Promise<VariableCollection | null>;
+  style(id: string): Promise<string | undefined>;
+};
+
+export const roundNumber = (value: number, decimals = 2): number => {
+  if (!Number.isFinite(value)) return value;
+  const rounded = Number(value.toFixed(decimals));
+  return rounded === 0 ? 0 : rounded;
 };
 
 const cached = <T>(load: (id: string) => Promise<T>): ((id: string) => Promise<T>) => {
@@ -124,7 +152,45 @@ export const createSerializeContext = (): SerializeContext => ({
     )
   ),
   collection: cached((id) => figma.variables.getVariableCollectionByIdAsync(id).catch(() => null)),
+  style: cached((id) =>
+    typeof figma?.getStyleByIdAsync === "function"
+      ? figma.getStyleByIdAsync(id).then(
+          (style) => style?.name,
+          () => undefined
+        )
+      : Promise.resolve(undefined)
+  ),
 });
+
+/** Reads `instance.componentProperties` without letting broken component sets crash traversal. */
+export const safeReadComponentProperties = (
+  node: InstanceNode
+): Pick<SerializedNode, "componentProperties" | "componentPropertiesError"> => {
+  try {
+    return {
+      componentProperties: serializeComponentProperties(node.componentProperties),
+    };
+  } catch (err) {
+    return {
+      componentPropertiesError: err instanceof Error ? err.message : String(err),
+    };
+  }
+};
+
+/** Reads `componentPropertyDefinitions` safely for standalone components and component sets. */
+export const safeReadPropertyDefinitions = (
+  node: ComponentSetNode | ComponentNode
+): Pick<SerializedNode, "componentPropertyDefinitions" | "componentPropertyDefinitionsError"> => {
+  try {
+    return {
+      componentPropertyDefinitions: serializePropertyDefinitions(node.componentPropertyDefinitions),
+    };
+  } catch (err) {
+    return {
+      componentPropertyDefinitionsError: err instanceof Error ? err.message : String(err),
+    };
+  }
+};
 
 const isVariableAlias = (value: unknown): value is VariableAlias =>
   typeof value === "object" && value !== null && "type" in value && value.type === "VARIABLE_ALIAS";
@@ -189,17 +255,37 @@ const serializeExplicitModes = async (
   );
 };
 
-/** Style links, variable bindings, modes and property references, emitted only when set. */
+/** Style links, resolved style names, variable bindings, modes and property references. */
 const serializeDesignSystemStyles = async (
   node: SerializableNode,
   context: SerializeContext
 ): Promise<SerializedStyles> => {
   const styles: SerializedStyles = {};
+  if ("fillStyleId" in node && typeof node.fillStyleId === "string" && node.fillStyleId !== "") {
+    const fillStyleName = await context.style(node.fillStyleId);
+    if (fillStyleName) styles.fillStyleName = fillStyleName;
+  }
+  if (
+    "strokeStyleId" in node &&
+    typeof node.strokeStyleId === "string" &&
+    node.strokeStyleId !== ""
+  ) {
+    const strokeStyleName = await context.style(node.strokeStyleId);
+    if (strokeStyleName) styles.strokeStyleName = strokeStyleName;
+  }
   if ("textStyleId" in node && node.textStyleId !== "") {
-    styles.textStyleId = isMixed(node.textStyleId) ? "mixed" : node.textStyleId;
+    if (isMixed(node.textStyleId)) {
+      styles.textStyleId = "mixed";
+    } else {
+      styles.textStyleId = node.textStyleId;
+      const textStyleName = await context.style(node.textStyleId);
+      if (textStyleName) styles.textStyleName = textStyleName;
+    }
   }
   if ("effectStyleId" in node && node.effectStyleId !== "") {
     styles.effectStyleId = node.effectStyleId;
+    const effectStyleName = await context.style(node.effectStyleId);
+    if (effectStyleName) styles.effectStyleName = effectStyleName;
   }
   if ("gridStyleId" in node && node.gridStyleId !== "") {
     styles.gridStyleId = node.gridStyleId;
@@ -224,34 +310,30 @@ const serializeDesignSystemStyles = async (
 };
 
 /**
- * Figma throws when reading `componentPropertyDefinitions` on a variant, so
- * variants only report their `variantProperties`; the set holds the definitions.
+ * Figma throws when reading `componentPropertyDefinitions` on a variant, or when
+ * reading `componentProperties` on an instance whose component set has errors.
  */
 const serializeComponentData = async (node: SerializableNode): Promise<Partial<SerializedNode>> => {
   switch (node.type) {
     case "COMPONENT_SET":
       return {
         description: node.description || undefined,
-        componentPropertyDefinitions: serializePropertyDefinitions(
-          node.componentPropertyDefinitions
-        ),
+        ...safeReadPropertyDefinitions(node),
       };
     case "COMPONENT": {
       const isVariant = node.parent?.type === "COMPONENT_SET";
       return {
         description: node.description || undefined,
         variantProperties: node.variantProperties ?? undefined,
-        componentPropertyDefinitions: isVariant
-          ? undefined
-          : serializePropertyDefinitions(node.componentPropertyDefinitions),
+        ...(isVariant ? {} : safeReadPropertyDefinitions(node)),
       };
     }
     case "INSTANCE": {
       // `mainComponent` is write-only under `documentAccess: "dynamic-page"`.
-      const mainComponent = await node.getMainComponentAsync();
+      const mainComponent = await node.getMainComponentAsync().catch(() => null);
       return {
         mainComponentId: mainComponent?.id,
-        componentProperties: serializeComponentProperties(node.componentProperties),
+        ...safeReadComponentProperties(node),
       };
     }
     default:
@@ -264,29 +346,108 @@ const isMixed = (value: unknown): value is symbol => typeof value === "symbol";
 const serializeLineHeight = (lineHeight: LineHeight | symbol) => {
   if (isMixed(lineHeight)) return "mixed";
   if ("value" in lineHeight) {
-    return { value: lineHeight.value, unit: lineHeight.unit };
+    return { value: roundNumber(lineHeight.value, 4), unit: lineHeight.unit };
   }
   return { unit: lineHeight.unit };
 };
 
 const serializeLetterSpacing = (letterSpacing: LetterSpacing | symbol) => {
   if (isMixed(letterSpacing)) return "mixed";
-  return { value: letterSpacing.value, unit: letterSpacing.unit };
+  return { value: roundNumber(letterSpacing.value, 4), unit: letterSpacing.unit };
 };
 
 const getBounds = (node: SerializableNode): SerializedBounds | undefined => {
   if ("x" in node && "y" in node && "width" in node && "height" in node) {
     return {
-      x: node.x,
-      y: node.y,
-      width: node.width,
-      height: node.height,
+      x: roundNumber(node.x, 2),
+      y: roundNumber(node.y, 2),
+      width: roundNumber(node.width, 2),
+      height: roundNumber(node.height, 2),
     };
   }
   return undefined;
 };
 
-const serializeText = (node: TextNode, base: SerializedNode) => {
+const serializeTextSegments = (node: TextNode): SerializedTextSegment[] | undefined => {
+  if (typeof node.getStyledTextSegments !== "function") return undefined;
+  try {
+    const segments = node.getStyledTextSegments([
+      "fontName",
+      "fontSize",
+      "fontWeight",
+      "fills",
+      "lineHeight",
+      "letterSpacing",
+      "textDecoration",
+    ]);
+    return segments.map((seg) => ({
+      start: seg.start,
+      end: seg.end,
+      characters: seg.characters,
+      fontSize: roundNumber(seg.fontSize, 4),
+      fontFamily: seg.fontName?.family,
+      fontStyle: seg.fontName?.style,
+      fontWeight: seg.fontWeight,
+      textDecoration: seg.textDecoration,
+      fills: serializePaints(seg.fills),
+      lineHeight: serializeLineHeight(seg.lineHeight),
+      letterSpacing: serializeLetterSpacing(seg.letterSpacing),
+    }));
+  } catch {
+    return undefined;
+  }
+};
+
+const compactStyles = (styles: SerializedStyles): SerializedStyles => {
+  const out: Record<string, unknown> = { ...styles };
+  if (out.opacity === 1) delete out.opacity;
+  if (out.blendMode === "PASS_THROUGH" || out.blendMode === "NORMAL") delete out.blendMode;
+  if (out.visible === true) delete out.visible;
+  if (Array.isArray(out.fills) && out.fills.length === 0) delete out.fills;
+  if (Array.isArray(out.strokes) && out.strokes.length === 0) {
+    delete out.strokes;
+    delete out.strokeWeight;
+    delete out.strokeAlign;
+  }
+  if (out.cornerRadius === 0 && !out.cornerRadii) delete out.cornerRadius;
+  if (out.clipsContent === false) delete out.clipsContent;
+  if (
+    out.constraints &&
+    typeof out.constraints === "object" &&
+    (out.constraints as { horizontal?: string; vertical?: string }).horizontal === "MIN" &&
+    (out.constraints as { horizontal?: string; vertical?: string }).vertical === "MIN"
+  ) {
+    delete out.constraints;
+  }
+  if (out.layoutSizingHorizontal === "FIXED") delete out.layoutSizingHorizontal;
+  if (out.layoutSizingVertical === "FIXED") delete out.layoutSizingVertical;
+  if (out.autoLayout && typeof out.autoLayout === "object") {
+    const al = { ...(out.autoLayout as SerializedAutoLayout) };
+    if (al.wrap === "NO_WRAP") {
+      delete al.wrap;
+      if (al.counterAxisSpacing === 0) delete al.counterAxisSpacing;
+    }
+    out.autoLayout = al;
+  }
+  if (out.textDecoration === "NONE") delete out.textDecoration;
+  if (
+    out.lineHeight &&
+    typeof out.lineHeight === "object" &&
+    (out.lineHeight as { unit?: string }).unit === "AUTO"
+  ) {
+    delete out.lineHeight;
+  }
+  if (
+    out.letterSpacing &&
+    typeof out.letterSpacing === "object" &&
+    (out.letterSpacing as { value?: number }).value === 0
+  ) {
+    delete out.letterSpacing;
+  }
+  return out as SerializedStyles;
+};
+
+const serializeText = (node: TextNode, base: SerializedNode, options: SerializeOptions = {}) => {
   let fontFamily: string | undefined;
   let fontStyle: string | undefined;
   if (typeof node.fontName === "symbol") {
@@ -296,30 +457,39 @@ const serializeText = (node: TextNode, base: SerializedNode) => {
     fontFamily = node.fontName.family;
     fontStyle = node.fontName.style;
   }
-  return {
+  const mergedStyles: SerializedStyles = {
+    ...base.styles,
+    fontSize: isMixed(node.fontSize) ? "mixed" : roundNumber(node.fontSize, 4),
+    fontFamily,
+    fontStyle,
+    fontWeight: isMixed(node.fontWeight) ? "mixed" : node.fontWeight,
+    textDecoration: isMixed(node.textDecoration) ? "mixed" : node.textDecoration,
+    lineHeight: serializeLineHeight(node.lineHeight),
+    letterSpacing: serializeLetterSpacing(node.letterSpacing),
+    textAlignHorizontal: isMixed(node.textAlignHorizontal) ? "mixed" : node.textAlignHorizontal,
+    textAlignVertical: isMixed(node.textAlignVertical) ? "mixed" : node.textAlignVertical,
+    textAutoResize: node.textAutoResize,
+  } as SerializedStyles;
+  const textSegments = options.includeTextSegments ? serializeTextSegments(node) : undefined;
+  const finalStyles = options.compact ? compactStyles(mergedStyles) : mergedStyles;
+  const result: SerializedNode = {
     ...base,
     characters: node.characters,
-    styles: {
-      ...base.styles,
-      fontSize: isMixed(node.fontSize) ? "mixed" : node.fontSize,
-      fontFamily,
-      fontStyle,
-      fontWeight: isMixed(node.fontWeight) ? "mixed" : node.fontWeight,
-      textDecoration: isMixed(node.textDecoration) ? "mixed" : node.textDecoration,
-      lineHeight: serializeLineHeight(node.lineHeight),
-      letterSpacing: serializeLetterSpacing(node.letterSpacing),
-      textAlignHorizontal: isMixed(node.textAlignHorizontal) ? "mixed" : node.textAlignHorizontal,
-      textAlignVertical: isMixed(node.textAlignVertical) ? "mixed" : node.textAlignVertical,
-      textAutoResize: node.textAutoResize,
-    },
+    ...(textSegments ? { textSegments } : {}),
   };
+  if (options.compact && Object.keys(finalStyles).length === 0) {
+    delete result.styles;
+  } else {
+    result.styles = finalStyles;
+  }
+  return result;
 };
 
 const serializeStyles = (node: SerializableNode): SerializedStyles => {
   const styles: SerializedStyles = {};
 
   if ("opacity" in node) {
-    styles.opacity = node.opacity as number;
+    styles.opacity = roundNumber(node.opacity as number, 4);
   }
   if ("blendMode" in node) {
     styles.blendMode = node.blendMode as string;
@@ -454,6 +624,23 @@ export type SerializableNode = SceneNode | PageNode;
 export type SerializeOptions = {
   /** Include children whose `visible` property is `false` (default false). */
   includeHidden?: boolean;
+  /** Strip unchanged default style fields to reduce payload size (default false). */
+  compact?: boolean;
+  /** Include styled text segments on TEXT nodes when available (default false). */
+  includeTextSegments?: boolean;
+};
+
+/** Computes combined node styles (including resolved style names & bindings), reused by dedupe. */
+export const serializeNodeStyles = async (
+  node: SerializableNode,
+  context: SerializeContext,
+  options: SerializeOptions = {}
+): Promise<SerializedStyles> => {
+  const combined: SerializedStyles = {
+    ...serializeStyles(node),
+    ...(await serializeDesignSystemStyles(node, context)),
+  };
+  return options.compact ? compactStyles(combined) : combined;
 };
 
 const serializeTree = async (
@@ -462,19 +649,22 @@ const serializeTree = async (
   remainingDepth: number,
   options: SerializeOptions = {}
 ): Promise<SerializedNode> => {
+  const styles = await serializeNodeStyles(node, context, options);
   const base: SerializedNode = {
     id: node.id,
     name: node.name,
     type: node.type,
     bounds: getBounds(node),
-    styles: { ...serializeStyles(node), ...(await serializeDesignSystemStyles(node, context)) },
     ...(await serializeComponentData(node)),
   };
+  if (!options.compact || Object.keys(styles).length > 0) {
+    base.styles = styles;
+  }
 
   // Handle Figma TEXT nodes and FigJam STICKY / SHAPE_WITH_TEXT nodes (which
   // expose their label through a `.text` sublayer).
   if (node.type === "TEXT") {
-    return serializeText(node, base);
+    return serializeText(node, base, options);
   }
   if ((node.type === "STICKY" || node.type === "SHAPE_WITH_TEXT") && "text" in node) {
     try {

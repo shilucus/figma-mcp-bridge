@@ -166,7 +166,6 @@ describe("serializeNode", () => {
     };
     expect((await serializeOnPage(swatch))?.styles).toEqual({
       visible: true,
-      fillStyleId: "",
       effectStyleId: "S:elevation",
       boundVariables: {
         topLeftRadius: { id: "VariableID:1:2", name: "radius/md" },
@@ -178,6 +177,77 @@ describe("serializeNode", () => {
       },
       componentPropertyReferences: { visible: "Show icon#1:2" },
     });
+  });
+
+  test("degrades gracefully when reading componentProperties throws on a broken component set", async () => {
+    const brokenInstance = {
+      id: "6:1",
+      name: "Broken",
+      type: "INSTANCE",
+      visible: true,
+      getMainComponentAsync: async () => ({ id: "6:0" }),
+      get componentProperties(): never {
+        throw new Error("Component set for node has existing errors");
+      },
+      children: [],
+    };
+    const serialized = await serializeOnPage(brokenInstance);
+    expect(serialized?.mainComponentId).toBe("6:0");
+    expect(serialized?.componentProperties).toBeUndefined();
+    expect(serialized?.componentPropertiesError).toContain("Component set for node has existing errors");
+  });
+
+  test("strips default style fields and resolves style names in compact mode", async () => {
+    Object.assign(globalThis, {
+      figma: {
+        currentPage: {
+          id: "0:1",
+          name: "Page 1",
+          type: "PAGE",
+          children: [
+            {
+              id: "7:1",
+              name: "Box",
+              type: "FRAME",
+              visible: true,
+              opacity: 1,
+              blendMode: "PASS_THROUGH",
+              fills: [],
+              strokes: [],
+              strokeWeight: 1,
+              strokeAlign: "INSIDE",
+              cornerRadius: 0,
+              clipsContent: false,
+              layoutSizingHorizontal: "FILL",
+              layoutSizingVertical: "FIXED",
+              constraints: { horizontal: "MIN", vertical: "MIN" },
+              fillStyleId: "S:fill1",
+              x: 10.1234,
+              y: 20.5678,
+              width: 100.004,
+              height: 40.996,
+              children: [],
+            },
+          ],
+        },
+        getStyleByIdAsync: async (id: string) =>
+          id === "S:fill1" ? { id, name: "Surface/Default" } : null,
+      },
+    });
+    const node = (await serializeNode(figma.currentPage, undefined, { compact: true })).children?.[0];
+    expect(node?.bounds).toEqual({ x: 10.12, y: 20.57, width: 100, height: 41 });
+    expect(node?.styles).toEqual({
+      fillStyleName: "Surface/Default",
+      layoutSizingHorizontal: "FILL",
+    });
+  });
+
+  test("includes hidden children only when includeHidden is true", async () => {
+    installPage([card]);
+    const withoutHidden = await serializeNode(figma.currentPage);
+    expect(withoutHidden.children?.[0].children?.map((c) => c.id)).toEqual(["1:3"]);
+    const withHidden = await serializeNode(figma.currentPage, undefined, { includeHidden: true });
+    expect(withHidden.children?.[0].children?.map((c) => c.id)).toEqual(["1:3", "1:4"]);
   });
 
   test("reads property definitions from sets and standalone components, not variants", async () => {
