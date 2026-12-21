@@ -5,8 +5,12 @@ interface ImportMetaEnv {
    * networkAccess.allowedDomains.
    */
   readonly VITE_FIGMA_BRIDGE_WS?: string;
+  /** Optional shared token sent as `?token=` when server sets FIGMA_BRIDGE_TOKEN. */
+  readonly VITE_FIGMA_BRIDGE_TOKEN?: string;
 }
 
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+declare const __PLUGIN_VERSION__: string;

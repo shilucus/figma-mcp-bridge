@@ -95,7 +95,16 @@ export default function App() {
         previousSocket.close();
       }
 
-      const wsUrl = `${WS_BASE_URL}?fileKey=${encodeURIComponent(status.fileKey)}&fileName=${encodeURIComponent(status.fileName)}`;
+      const params = new URLSearchParams({
+        fileKey: status.fileKey,
+        fileName: status.fileName,
+        pluginVersion: __PLUGIN_VERSION__,
+      });
+      const authToken = import.meta.env.VITE_FIGMA_BRIDGE_TOKEN;
+      if (authToken) {
+        params.set("token", authToken);
+      }
+      const wsUrl = `${WS_BASE_URL}?${params.toString()}`;
       const ws = new WebSocket(wsUrl);
       socketRef.current = ws;
 

@@ -1,8 +1,61 @@
+import { timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { ParamlessToolName, PluginParamsMap, PluginToolName } from "./schema.js";
 import type { BridgeRequest, BridgeResponse, ConnectedFile } from "./types.js";
+import { VERSION } from "./version.js";
+
+/**
+ * Allows non-browser WS clients (`undefined`), Figma Desktop sandboxed plugin
+ * iframes (`"null"`), official Figma web origins, and any extra origins passed
+ * via `FIGMA_BRIDGE_ALLOWED_ORIGINS` (comma-separated).
+ */
+export function isAllowedWsOrigin(
+  origin: string | undefined,
+  extraOrigins: readonly string[] = []
+): boolean {
+  if (origin === undefined || origin === "null") return true;
+  if (origin === "https://www.figma.com" || origin === "https://figma.com") return true;
+  if (extraOrigins.includes(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === "https:" && parsed.hostname.endsWith(".figma.com");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Constant-time token comparison. When `expected` is unset/empty, auth is opt-in
+ * and all callers are allowed.
+ */
+export function verifyBridgeToken(
+  candidate: string | undefined,
+  expected: string | undefined
+): boolean {
+  if (!expected) return true;
+  if (!candidate) return false;
+  const a = Buffer.from(candidate, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+const getExtraAllowedOrigins = (): string[] =>
+  (process.env.FIGMA_BRIDGE_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+const rejectUpgrade = (socket: Duplex, statusLine: string): void => {
+  try {
+    socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`);
+  } catch {
+    // ignore write failures on closing sockets
+  }
+  socket.destroy();
+};
 
 interface PendingRequest {
   resolve: (resp: BridgeResponse) => void;
@@ -15,6 +68,7 @@ interface ConnectionEntry {
   ws: WebSocket;
   fileKey: string;
   fileName: string;
+  pluginVersion?: string;
   isAlive: boolean;
 }
 
@@ -52,8 +106,30 @@ export class Bridge {
       return;
     }
 
+    const origin = request.headers.origin;
+    if (!isAllowedWsOrigin(origin, getExtraAllowedOrigins())) {
+      console.error(`Plugin WS rejected due to disallowed Origin: ${origin}`);
+      rejectUpgrade(socket, "403 Forbidden");
+      return;
+    }
+
     const url = new URL(request.url, "http://localhost");
-    const { fileKey, fileName = "Unknown" } = Object.fromEntries(url.searchParams);
+    const {
+      fileKey,
+      fileName = "Unknown",
+      pluginVersion,
+      token: queryToken,
+    } = Object.fromEntries(url.searchParams);
+
+    const headerToken =
+      typeof request.headers["x-bridge-token"] === "string"
+        ? request.headers["x-bridge-token"]
+        : undefined;
+    if (!verifyBridgeToken(queryToken ?? headerToken, process.env.FIGMA_BRIDGE_TOKEN)) {
+      console.error("Plugin WS rejected due to missing or invalid FIGMA_BRIDGE_TOKEN");
+      rejectUpgrade(socket, "403 Forbidden");
+      return;
+    }
 
     if (!fileKey) {
       console.error("Plugin connected without fileKey, rejecting");
@@ -62,11 +138,16 @@ export class Bridge {
     }
 
     this.wss.handleUpgrade(request, socket, head, (ws) => {
-      this.handleConnection(ws, fileKey, fileName);
+      this.handleConnection(ws, fileKey, fileName, pluginVersion);
     });
   }
 
-  private handleConnection(ws: WebSocket, fileKey: string, fileName: string): void {
+  private handleConnection(
+    ws: WebSocket,
+    fileKey: string,
+    fileName: string,
+    pluginVersion?: string
+  ): void {
     // Replace existing connection for the same file
     const existing = this.connections.get(fileKey);
     if (existing) {
@@ -76,9 +157,17 @@ export class Bridge {
       ws,
       fileKey,
       fileName,
+      pluginVersion,
       isAlive: true,
     });
-    console.error(`Plugin connected: ${fileName} (${fileKey})`);
+    console.error(
+      `Plugin connected: ${fileName} (${fileKey})${pluginVersion ? ` [v${pluginVersion}]` : ""}`
+    );
+    if (pluginVersion && pluginVersion !== VERSION) {
+      console.error(
+        `[VERSION MISMATCH] Plugin v${pluginVersion} differs from Server v${VERSION}. Rebuild/update the Figma plugin if new tools fail.`
+      );
+    }
 
     ws.on("pong", () => {
       const entry = this.connections.get(fileKey);
@@ -167,6 +256,7 @@ export class Bridge {
     return [...this.connections.values()].map((entry) => ({
       fileKey: entry.fileKey,
       fileName: entry.fileName,
+      ...(entry.pluginVersion ? { pluginVersion: entry.pluginVersion } : {}),
     }));
   }
 

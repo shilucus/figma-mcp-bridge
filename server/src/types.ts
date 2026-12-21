@@ -27,6 +27,7 @@ export interface RPCResponse {
 export interface ConnectedFile {
   fileKey: string;
   fileName: string;
+  pluginVersion?: string;
 }
 
 export enum Role {

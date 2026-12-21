@@ -36,9 +36,14 @@ export class Follower {
     if (params && Object.keys(params).length > 0) rpcReq.params = params;
     if (fileKey) rpcReq.fileKey = fileKey;
 
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (process.env.FIGMA_BRIDGE_TOKEN) {
+      headers["x-bridge-token"] = process.env.FIGMA_BRIDGE_TOKEN;
+    }
+
     const response = await fetch(`${this.leaderUrl}/rpc`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(rpcReq),
       signal: AbortSignal.timeout(210_000),
     });
@@ -64,9 +69,14 @@ export class Follower {
   }
 
   async listConnectedFiles(): Promise<ConnectedFile[]> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (process.env.FIGMA_BRIDGE_TOKEN) {
+      headers["x-bridge-token"] = process.env.FIGMA_BRIDGE_TOKEN;
+    }
+
     const response = await fetch(`${this.leaderUrl}/rpc`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ tool: "list_files" } as RPCRequest),
       signal: AbortSignal.timeout(5_000),
     });

@@ -1,5 +1,6 @@
 import type { Node } from "./node.js";
 import { Role } from "./types.js";
+import { VERSION } from "./version.js";
 
 /**
  * Election handles leader detection and role transitions.
@@ -12,6 +13,7 @@ import { Role } from "./types.js";
 export class Election {
   private interval: ReturnType<typeof setInterval> | null = null;
   private leaderUrl: string;
+  private warnedLeaderVersion = false;
 
   constructor(
     private port: number,
@@ -89,7 +91,19 @@ export class Election {
       const response = await fetch(`${this.leaderUrl}/ping`, {
         signal: AbortSignal.timeout(2_000),
       });
-      return response.ok;
+      if (!response.ok) return false;
+      try {
+        const body = (await response.json()) as { version?: string };
+        if (body.version && body.version !== VERSION && !this.warnedLeaderVersion) {
+          this.warnedLeaderVersion = true;
+          console.error(
+            `[VERSION MISMATCH] Follower v${VERSION} connected to Leader v${body.version}. Restart older MCP processes to align versions.`
+          );
+        }
+      } catch {
+        // non-JSON /ping responses are still considered alive
+      }
+      return true;
     } catch {
       return false;
     }

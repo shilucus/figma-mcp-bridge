@@ -1,7 +1,7 @@
 import http from "node:http";
 import { BlockList } from "node:net";
 import type { Duplex } from "node:stream";
-import { Bridge } from "./bridge.js";
+import { Bridge, verifyBridgeToken } from "./bridge.js";
 import { validateRpc } from "./schema.js";
 import { executeSaveScreenshots, isRunScriptEnabled } from "./tools.js";
 import type { ScreenshotSender } from "./tools.js";
@@ -57,6 +57,14 @@ export class Leader {
           // the plugin. Browsers attach an Origin header to every POST; Node's fetch sends none.
           if (req.headers.origin !== undefined || !isLoopbackRequest(req)) {
             this.sendJSON(res, 403, { error: "Forbidden" });
+            return;
+          }
+          const rpcToken =
+            typeof req.headers["x-bridge-token"] === "string"
+              ? req.headers["x-bridge-token"]
+              : undefined;
+          if (!verifyBridgeToken(rpcToken, process.env.FIGMA_BRIDGE_TOKEN)) {
+            this.sendJSON(res, 403, { error: "Forbidden: invalid bridge token" });
             return;
           }
           this.handleRPC(req, res);
