@@ -139,6 +139,28 @@ export const setGradientFillInput = z.object({
   fileKey: fileKeyField,
 });
 
+const BLEND_MODES = [
+  "PASS_THROUGH",
+  "NORMAL",
+  "DARKEN",
+  "MULTIPLY",
+  "LINEAR_BURN",
+  "COLOR_BURN",
+  "LIGHTEN",
+  "SCREEN",
+  "LINEAR_DODGE",
+  "COLOR_DODGE",
+  "OVERLAY",
+  "SOFT_LIGHT",
+  "HARD_LIGHT",
+  "DIFFERENCE",
+  "EXCLUSION",
+  "HUE",
+  "SATURATION",
+  "COLOR",
+  "LUMINOSITY",
+] as const;
+
 export const setNodePropertiesShape = z.object({
   nodeId: createFigmaNodeIdSchema()
     .optional()
@@ -158,6 +180,8 @@ export const setNodePropertiesShape = z.object({
   rotation: z.number().optional().describe("Optional rotation in degrees"),
   opacity: z.number().min(0).max(1).optional().describe("Optional opacity from 0 to 1"),
   visible: z.boolean().optional().describe("Optional visibility"),
+  locked: z.boolean().optional().describe("Optional lock state"),
+  blendMode: z.enum(BLEND_MODES).optional().describe("Optional Figma blend mode"),
   cornerRadius: z.number().min(0).optional().describe("Optional corner radius"),
   fileKey: fileKeyField,
 });
@@ -177,6 +201,8 @@ export const setNodePropertiesInput = setNodePropertiesShape
       value.rotation !== undefined ||
       value.opacity !== undefined ||
       value.visible !== undefined ||
+      value.locked !== undefined ||
+      value.blendMode !== undefined ||
       value.cornerRadius !== undefined,
     "At least one property must be provided"
   );
@@ -1813,6 +1839,71 @@ export const detachInstanceShape = z.object({
   fileKey: fileKeyField,
 });
 
+export const getNodeShape = z.object({
+  nodeId: createFigmaNodeIdSchema()
+    .optional()
+    .describe(
+      "Single node ID to fetch. Accepts top-level IDs like '4029:12345' and instance-child IDs like 'I12740:17806;12740:17793'. Provide nodeId or nodeIds."
+    ),
+  nodeIds: z
+    .array(createFigmaNodeIdSchema())
+    .min(1)
+    .optional()
+    .describe("Batch of node IDs to fetch in one call. Provide nodeId or nodeIds."),
+  depth: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      "Maximum traversal depth below the node. Defaults to 1 when a node has >100 direct children, otherwise full depth."
+    ),
+  includeHidden: z
+    .boolean()
+    .optional()
+    .describe("When true, include children with visible=false (default false)."),
+  compact: z
+    .boolean()
+    .optional()
+    .describe("When true, strip unchanged default style fields to reduce payload size (default false)."),
+  includeTextSegments: z
+    .boolean()
+    .optional()
+    .describe("When true, include styled text segments on TEXT nodes when available (default false)."),
+  includePrototype: z
+    .boolean()
+    .optional()
+    .describe(
+      "When true, adds a `prototype` field with the reactions on this node and its descendants (the scan get_prototype_connections returns). Not available in FigJam."
+    ),
+  fileKey: fileKeyField,
+});
+
+export const getNodeInput = getNodeShape.refine(
+  (value) => value.nodeId !== undefined || value.nodeIds !== undefined,
+  "Either nodeId or nodeIds is required"
+);
+
+export const reorderNodesShape = z.object({
+  nodeId: createFigmaNodeIdSchema()
+    .optional()
+    .describe("Single node ID to reorder. Provide nodeId or nodeIds."),
+  nodeIds: z
+    .array(createFigmaNodeIdSchema())
+    .min(1)
+    .optional()
+    .describe("Batch of node IDs to reorder within their respective parents."),
+  order: z
+    .enum(["bringToFront", "sendToBack", "bringForward", "sendBackward"])
+    .describe("Stacking order action within the parent container."),
+  fileKey: fileKeyField,
+});
+
+export const reorderNodesInput = reorderNodesShape.refine(
+  (value) => value.nodeId !== undefined || value.nodeIds !== undefined,
+  "Either nodeId or nodeIds is required"
+);
+
 export const toolInputSchemas = {
   get_document: z.object({
     includeHidden: z
@@ -1829,33 +1920,14 @@ export const toolInputSchemas = {
   get_layout_tree: z.object({
     rootId: createFigmaNodeIdSchema(),
     maxNodes: z.number().int().min(1).max(10000).optional(),
-    fileKey: fileKeyField,
-  }),
-
-  get_node: z.object({
-    nodeId: createFigmaNodeIdSchema().describe(
-      "The node ID to fetch. Accepts top-level IDs like '4029:12345' and instance-child IDs like 'I12740:17806;12740:17793'."
-    ),
-    depth: z
-      .number()
-      .int()
-      .min(0)
-      .optional()
-      .describe(
-        "Maximum traversal depth below the node. Defaults to 1 when a node has >100 direct children, otherwise full depth."
-      ),
     includeHidden: z
       .boolean()
       .optional()
-      .describe("When true, include children with visible=false (default false)."),
-    includePrototype: z
-      .boolean()
-      .optional()
-      .describe(
-        "When true, adds a `prototype` field with the reactions on this node and its descendants (the scan get_prototype_connections returns). Not available in FigJam."
-      ),
+      .describe("When true, include hidden nodes in the layout tree (default false)."),
     fileKey: fileKeyField,
   }),
+
+  get_node: getNodeInput,
 
   get_prototype_connections: z.object({
     nodeId: createFigmaNodeIdSchema()
@@ -1919,25 +1991,38 @@ export const toolInputSchemas = {
   }),
 
   get_design_context: z.object({
+    nodeId: createFigmaNodeIdSchema()
+      .optional()
+      .describe("Optional target node or page ID (supports cross-page read-only inspection). Defaults to current selection or current page."),
     depth: z
       .number()
       .optional()
       .describe("How many levels deep to traverse the node tree (default 2)"),
+    componentDepth: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe("Maximum traversal depth inside deduplicated componentDefs (default min(depth, 2))."),
     includeHidden: z
       .boolean()
       .optional()
       .describe("When true, include children with visible=false (default false)."),
+    compact: z
+      .boolean()
+      .optional()
+      .describe("When true, strip unchanged default style fields to reduce tokens (default true)."),
     dedupeStyles: z
       .boolean()
       .optional()
       .describe(
-        "When true, extracts repeated fills/strokes arrays into a top-level globalVars.styles map referenced by short ids (s1, s2, ...) to reduce tokens."
+        "When true, extracts repeated fills/strokes arrays into a top-level globalVars.styles map referenced by short ids (s1, s2, ...) across context and componentDefs."
       ),
     dedupeComponents: z
       .boolean()
       .optional()
       .describe(
-        "When true, serializes INSTANCE nodes compactly with overrides and emits each unique main component once in a top-level componentDefs map."
+        "When true, serializes INSTANCE nodes compactly with styles and overrides and emits each unique main component once in a top-level componentDefs map."
       ),
     fileKey: fileKeyField,
   }),
@@ -1949,7 +2034,11 @@ export const toolInputSchemas = {
     query: z
       .string()
       .optional()
-      .describe("Case-insensitive substring matched against node names."),
+      .describe("Case-insensitive substring matched against node names (and text content when matchText is true)."),
+    matchText: z
+      .boolean()
+      .optional()
+      .describe("When true, also match query against TEXT / STICKY / SHAPE_WITH_TEXT characters (default true)."),
     types: z
       .array(z.string().min(1))
       .optional()
@@ -1967,6 +2056,37 @@ export const toolInputSchemas = {
       .describe("Maximum number of matches to return (default 50)."),
     fileKey: fileKeyField,
   }),
+
+  get_local_components: z.object({
+    pageId: createFigmaNodeIdSchema()
+      .optional()
+      .describe("Optional PAGE node ID to restrict scanning; defaults to all pages."),
+    query: z
+      .string()
+      .optional()
+      .describe("Optional case-insensitive substring matched against component/set names."),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(1000)
+      .optional()
+      .describe("Maximum number of COMPONENT entries to return (default 200)."),
+    fileKey: fileKeyField,
+  }),
+
+  get_fonts: z.object({
+    nodeId: createFigmaNodeIdSchema()
+      .optional()
+      .describe("Optional root node ID to scan for fonts; defaults to the current page."),
+    includeHidden: z
+      .boolean()
+      .optional()
+      .describe("When true, include hidden text layers (default false)."),
+    fileKey: fileKeyField,
+  }),
+
+  reorder_nodes: reorderNodesInput,
 
   get_annotations: z.object({
     nodeId: createFigmaNodeIdSchema()
@@ -2521,14 +2641,17 @@ const rpcToArgs: Record<
   get_document: (_nodeIds, params) => ({ ...params }),
   get_selection: (_nodeIds, params) => ({ ...params }),
   get_layout_tree: (nodeIds, params) => ({ ...params, rootId: nodeIds?.[0] }),
-  get_node: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
+  get_node: (nodeIds, params) => ({ nodeIds, ...params }),
   get_prototype_connections: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
   trace_prototype_flow: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
   set_reactions: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
   get_styles: (_nodeIds, params) => ({ ...params }),
   get_metadata: (_nodeIds, params) => ({ ...params }),
-  get_design_context: (_nodeIds, params) => ({ ...params }),
+  get_design_context: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
   search_nodes: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
+  get_local_components: (_nodeIds, params) => ({ ...params }),
+  get_fonts: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
+  reorder_nodes: (nodeIds, params) => ({ nodeIds, ...params }),
   get_annotations: (nodeIds, params) => ({ ...params, nodeId: nodeIds?.[0] }),
   navigate_to_page: (_nodeIds, params) => ({ ...params }),
   export_tokens: (_nodeIds, params) => ({ ...params }),

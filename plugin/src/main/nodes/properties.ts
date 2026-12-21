@@ -49,6 +49,22 @@ export const setNodeProperties = async ({
       applied.visible = node.visible;
     }
 
+    if (params.locked !== undefined) {
+      if (!("locked" in node)) {
+        throw new Error(`Node does not support locked: ${id}`);
+      }
+      node.locked = params.locked;
+      applied.locked = node.locked;
+    }
+
+    if (params.blendMode !== undefined) {
+      if (!("blendMode" in node)) {
+        throw new Error(`Node does not support blendMode: ${id}`);
+      }
+      node.blendMode = params.blendMode;
+      applied.blendMode = node.blendMode;
+    }
+
     if (params.x !== undefined || params.y !== undefined) {
       if (!("x" in node) || !("y" in node)) {
         throw new Error(`Node does not support x/y positioning: ${id}`);

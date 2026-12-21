@@ -4,6 +4,7 @@ import { clearPaints, setGradientFill, setSolidFill } from "./appearance/fills";
 import { setStrokeProperties } from "./appearance/strokes";
 import { createComponentFromNode } from "./components/fromNode";
 import { createInstance, detachInstance, setInstanceProperties, swapComponent } from "./components/instances";
+import { getLocalComponents } from "./components/localComponents";
 import {
   addComponentProperty,
   deleteComponentProperty,
@@ -42,7 +43,7 @@ import { setLayoutSizing } from "./layout/sizing";
 import { createFrame, createSection } from "./nodes/containers";
 import { deleteNodes } from "./nodes/deleteNodes";
 import { duplicateNodes, duplicateWithOffset } from "./nodes/duplicate";
-import { groupNodes, reparentNodes, ungroupNode } from "./nodes/hierarchy";
+import { groupNodes, reorderNodes, reparentNodes, ungroupNode } from "./nodes/hierarchy";
 import { setNodeProperties, setNodeVisibility } from "./nodes/properties";
 import { createShape } from "./nodes/shapes";
 import { runScript } from "./runScript";
@@ -60,6 +61,7 @@ import { applyEffectStyle, applyTextStyle } from "./styles/linkStyle";
 import { getStyles } from "./styles/localStyles";
 import { setTextContent } from "./text/content";
 import { createText } from "./text/createText";
+import { getFonts } from "./text/inspectFonts";
 import { setTextProperties } from "./text/properties";
 import {
   createVariableCollection,
@@ -111,6 +113,7 @@ export const registry = {
   duplicate_nodes: { access: "write", run: duplicateNodes },
   duplicate_with_offset: { access: "write", run: duplicateWithOffset },
   reparent_nodes: { access: "write", run: reparentNodes },
+  reorder_nodes: { access: "write", run: reorderNodes },
   group_nodes: { access: "write", run: groupNodes },
   ungroup_node: { access: "write", run: ungroupNode },
   delete_nodes: { access: "write", run: deleteNodes },
@@ -156,11 +159,13 @@ export const registry = {
   set_variable_mode: { access: "write", run: setVariableMode },
 
   // text
+  get_fonts: { access: "read", run: getFonts },
   create_text: { access: "write", run: createText },
   set_text_content: { access: "write", run: setTextContent },
   set_text_properties: { access: "write", run: setTextProperties },
 
   // components
+  get_local_components: { access: "read", run: getLocalComponents },
   create_component_from_node: { access: "write", run: createComponentFromNode },
   combine_as_variants: { access: "write", run: combineAsVariants },
   create_variant_matrix: { access: "write", run: createVariantMatrix },

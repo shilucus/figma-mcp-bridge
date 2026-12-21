@@ -6,7 +6,7 @@ import type { Access } from "./registry";
 /** Handled entirely by the MCP server, which exports through `get_screenshot`. */
 const SERVER_ONLY_TOOLS = new Set(["save_screenshots"]);
 
-const SESSION_TOOLS = new Set(["scroll_and_zoom_into_view", "set_selection"]);
+const SESSION_TOOLS = new Set(["navigate_to_page", "scroll_and_zoom_into_view", "set_selection"]);
 
 const WRITE_TOOLS = new Set([
   "add_component_property",
@@ -41,6 +41,7 @@ const WRITE_TOOLS = new Set([
   "delete_nodes",
   "delete_styles",
   "delete_variables",
+  "detach_instance",
   "distribute_horizontally",
   "distribute_vertically",
   "duplicate_nodes",
@@ -53,6 +54,7 @@ const WRITE_TOOLS = new Set([
   "place_right_of",
   "remove_animation_style",
   "remove_manual_keyframe_track",
+  "reorder_nodes",
   "reparent_nodes",
   "run_script",
   "set_auto_layout",
@@ -72,6 +74,7 @@ const WRITE_TOOLS = new Set([
   "set_text_properties",
   "set_timeline_duration",
   "set_variable_mode",
+  "swap_component",
   "ungroup_node",
   "update_style",
   "update_variable_collection",

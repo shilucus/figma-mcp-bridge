@@ -1,0 +1,108 @@
+import type { OperationInput } from "../registry";
+
+const DEFAULT_LIMIT = 200;
+
+type ComponentSummary = {
+  id: string;
+  name: string;
+  key: string | null;
+  pageId: string;
+  pageName: string;
+  componentSetId: string | null;
+  variantProperties: Record<string, string> | null;
+};
+
+type ComponentSetSummary = {
+  id: string;
+  name: string;
+  key: string | null;
+  pageId: string;
+  pageName: string;
+};
+
+const collectComponentNodes = (page: PageNode): Array<ComponentNode | ComponentSetNode> => {
+  if (typeof page.findAllWithCriteria === "function") {
+    return page.findAllWithCriteria({ types: ["COMPONENT", "COMPONENT_SET"] });
+  }
+  const found: Array<ComponentNode | ComponentSetNode> = [];
+  const walk = (node: SceneNode | PageNode) => {
+    if (node.type === "COMPONENT" || node.type === "COMPONENT_SET") {
+      found.push(node);
+    }
+    if ("children" in node) {
+      for (const child of node.children) walk(child);
+    }
+  };
+  walk(page);
+  return found;
+};
+
+/**
+ * Lists local COMPONENT and COMPONENT_SET definitions across all pages (or one
+ * specified `pageId`), safe under `documentAccess: "dynamic-page"`.
+ */
+export const getLocalComponents = async ({ params }: OperationInput<"get_local_components">) => {
+  const query = params.query ? params.query.toLowerCase() : "";
+  const limit = params.limit ?? DEFAULT_LIMIT;
+
+  let pages: PageNode[];
+  if (params.pageId !== undefined) {
+    const found = await figma.getNodeByIdAsync(params.pageId);
+    if (!found) {
+      throw new Error(`Page not found: ${params.pageId}`);
+    }
+    if (found.type !== "PAGE") {
+      throw new Error(`Node ${params.pageId} is a ${found.type}, not a PAGE`);
+    }
+    pages = [found];
+  } else {
+    pages = [...figma.root.children];
+  }
+
+  const components: ComponentSummary[] = [];
+  const componentSets: ComponentSetSummary[] = [];
+  let truncated = false;
+
+  for (const page of pages) {
+    if (typeof page.loadAsync === "function") {
+      await page.loadAsync();
+    }
+    const matches = collectComponentNodes(page);
+    for (const node of matches) {
+      if (query && !node.name.toLowerCase().includes(query)) {
+        continue;
+      }
+      if (node.type === "COMPONENT_SET") {
+        componentSets.push({
+          id: node.id,
+          name: node.name,
+          key: "key" in node ? node.key : null,
+          pageId: page.id,
+          pageName: page.name,
+        });
+        continue;
+      }
+      if (components.length >= limit) {
+        truncated = true;
+        continue;
+      }
+      const parentIsSet = node.parent?.type === "COMPONENT_SET";
+      components.push({
+        id: node.id,
+        name: node.name,
+        key: "key" in node ? node.key : null,
+        pageId: page.id,
+        pageName: page.name,
+        componentSetId: parentIsSet && node.parent ? node.parent.id : null,
+        variantProperties: "variantProperties" in node ? node.variantProperties : null,
+      });
+    }
+  }
+
+  return {
+    count: components.length,
+    truncated,
+    componentSets,
+    components,
+  };
+};

@@ -105,16 +105,63 @@ describe("validateRpc schema checks for new and updated tools", () => {
     assert.notEqual(validateRpc("navigate_to_page", undefined, {}).error, null);
   });
 
-  it("accepts new optional flags on get_document, get_node, get_design_context", () => {
+  it("accepts new optional flags on get_document, get_node, get_design_context, get_layout_tree, search_nodes", () => {
     assert.equal(validateRpc("get_document", undefined, { includeHidden: true }).error, null);
-    assert.equal(validateRpc("get_node", ["1:2"], { depth: 2, includeHidden: true }).error, null);
     assert.equal(
-      validateRpc("get_design_context", undefined, {
-        depth: 3,
+      validateRpc("get_node", ["1:2"], {
+        depth: 2,
         includeHidden: true,
-        dedupeStyles: true,
-        dedupeComponents: true,
+        compact: true,
+        includeTextSegments: true,
       }).error,
+      null
+    );
+    const batchNodes = validateRpc("get_node", ["1:2", "3:4"], { compact: true });
+    assert.equal(batchNodes.error, null);
+    assert.deepEqual(batchNodes.request.nodeIds, ["1:2", "3:4"]);
+    assert.notEqual(validateRpc("get_node", undefined, {}).error, null);
+
+    const ctx = validateRpc("get_design_context", ["58:12231"], {
+      depth: 3,
+      componentDepth: 1,
+      includeHidden: true,
+      compact: true,
+      dedupeStyles: true,
+      dedupeComponents: true,
+    });
+    assert.equal(ctx.error, null);
+    assert.deepEqual(ctx.request.nodeIds, ["58:12231"]);
+    assert.equal(ctx.request.params.componentDepth, 1);
+
+    assert.equal(validateRpc("get_layout_tree", ["1:2"], { includeHidden: true }).error, null);
+    assert.equal(validateRpc("search_nodes", ["1:2"], { query: "hi", matchText: false }).error, null);
+  });
+
+  it("validates get_local_components, get_fonts, reorder_nodes, and set_node_properties locked/blendMode", () => {
+    const comps = validateRpc("get_local_components", undefined, {
+      pageId: "22:143",
+      query: "btn",
+      limit: 50,
+    });
+    assert.equal(comps.error, null);
+    assert.equal(comps.request.params.pageId, "22:143");
+
+    const fonts = validateRpc("get_fonts", ["58:12233"], { includeHidden: true });
+    assert.equal(fonts.error, null);
+    assert.deepEqual(fonts.request.nodeIds, ["58:12233"]);
+
+    const reorder = validateRpc("reorder_nodes", ["1:2", "3:4"], { order: "bringToFront" });
+    assert.equal(reorder.error, null);
+    assert.deepEqual(reorder.request.nodeIds, ["1:2", "3:4"]);
+    assert.notEqual(validateRpc("reorder_nodes", ["1:2"], { order: "invalid" }).error, null);
+    assert.notEqual(validateRpc("reorder_nodes", undefined, { order: "sendToBack" }).error, null);
+
+    assert.equal(
+      validateRpc("set_node_properties", ["1:2"], { locked: true, blendMode: "MULTIPLY" }).error,
+      null
+    );
+    assert.notEqual(
+      validateRpc("set_node_properties", ["1:2"], { blendMode: "NOT_A_MODE" }).error,
       null
     );
   });

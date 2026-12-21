@@ -80,3 +80,53 @@ export const ungroupNode = async ({ nodeIds }: OperationInput<"ungroup_node">) =
     orphanIds: orphans.map((o) => o.id),
   };
 };
+
+/** Reorders one or more nodes within their current parent container's layer stack. */
+export const reorderNodes = async ({ nodeIds, params }: OperationInput<"reorder_nodes">) => {
+  if (nodeIds.length === 0) {
+    throw new Error("nodeIds is required for reorder_nodes");
+  }
+  const nodes = await Promise.all(nodeIds.map((id) => getSceneNodeById(id)));
+  const results: Array<{
+    nodeId: string;
+    nodeName: string;
+    previousIndex: number;
+    index: number;
+  }> = [];
+
+  for (const node of nodes) {
+    const parent = node.parent;
+    if (!parent || !("children" in parent) || !("insertChild" in parent)) {
+      throw new Error(`Node ${node.id} has no reorderable parent`);
+    }
+    const siblings = parent.children;
+    const previousIndex = siblings.indexOf(node);
+    let newIndex = previousIndex;
+    switch (params.order) {
+      case "bringToFront":
+        newIndex = siblings.length - 1;
+        break;
+      case "sendToBack":
+        newIndex = 0;
+        break;
+      case "bringForward":
+        newIndex = Math.min(previousIndex + 1, siblings.length - 1);
+        break;
+      case "sendBackward":
+        newIndex = Math.max(previousIndex - 1, 0);
+        break;
+    }
+    parent.insertChild(newIndex, node);
+    results.push({
+      nodeId: node.id,
+      nodeName: node.name,
+      previousIndex,
+      index: newIndex,
+    });
+  }
+
+  return {
+    reorderedCount: results.length,
+    results,
+  };
+};

@@ -71,7 +71,9 @@ import {
   setLayoutSizingShape,
   clearPaintsShape,
   detachInstanceShape,
+  getNodeShape,
   navigateToPageShape,
+  reorderNodesShape,
   setImageFillShape,
   toolInputSchemas,
 } from "./schema.js";
@@ -193,18 +195,24 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_layout_tree",
-    "Read absolute node transforms and layout bounds for a capture root. Separate screenshot calls are non-atomic.",
+    "Read absolute node transforms and layout bounds for a capture root (SceneNode). Separate screenshot calls are non-atomic.",
     toolInputSchemas.get_layout_tree.shape,
-    async ({ rootId, maxNodes, fileKey }): Promise<ToolResult> =>
-      renderResponse(() => node.sendWithParams("get_layout_tree", [rootId], { maxNodes }, fileKey))
+    async ({ rootId, maxNodes, includeHidden, fileKey }): Promise<ToolResult> =>
+      renderResponse(() =>
+        node.sendWithParams("get_layout_tree", [rootId], { maxNodes, includeHidden }, fileKey)
+      )
   );
 
   server.tool(
     "get_node",
-    "Get a specific Figma/FigJam node by ID. Accepts top-level IDs like '4029:12345' and instance-child IDs like 'I12740:17806;12740:17793'. Never use hyphens. Pass includePrototype: true to also get the prototype interactions on the node and its descendants. When multiple files are connected, specify fileKey.",
-    toolInputSchemas.get_node.shape,
-    async ({ nodeId, fileKey, ...params }): Promise<ToolResult> => {
-      return renderResponse(() => node.sendWithParams("get_node", [nodeId], params, fileKey));
+    "Get one or more Figma/FigJam nodes by nodeId or nodeIds. Accepts top-level IDs like '4029:12345' and instance-child IDs like 'I12740:17806;12740:17793'. Never use hyphens. Supports depth, includeHidden, compact, includeTextSegments, and includePrototype. When multiple files are connected, specify fileKey.",
+    getNodeShape.shape,
+    async (args): Promise<ToolResult> => {
+      const parsed = parseToolInput(toolInputSchemas.get_node, args);
+      if (!parsed.success) return parsed.error;
+      const { nodeId, nodeIds, fileKey, ...params } = parsed.data;
+      const ids = nodeIds ?? (nodeId !== undefined ? [nodeId] : []);
+      return renderResponse(() => node.sendWithParams("get_node", ids, params, fileKey));
     }
   );
 
@@ -255,30 +263,77 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_design_context",
-    "Get the design context for the current selection or page. Returns a summarized tree structure optimized for understanding the current design context. Supports optional includeHidden, dedupeStyles (globalVars), and dedupeComponents (componentDefs + instance overrides) flags. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
+    "Get the design context for a target nodeId (supports cross-page read-only lookup), the current selection, or the current page. Defaults to compact style serialization (compact: true). Supports depth, componentDepth, includeHidden, dedupeStyles (globalVars shared across context and componentDefs), and dedupeComponents (compact instances with styles & overrides + bounded componentDefs). Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_design_context.shape,
-    async ({ depth, includeHidden, dedupeStyles, dedupeComponents, fileKey }): Promise<ToolResult> => {
+    async ({
+      nodeId,
+      depth,
+      componentDepth,
+      includeHidden,
+      compact,
+      dedupeStyles,
+      dedupeComponents,
+      fileKey,
+    }): Promise<ToolResult> => {
       const params: PluginParamsMap["get_design_context"] = {};
-      if (depth !== undefined && depth > 0) {
-        params.depth = depth;
-      }
+      if (depth !== undefined && depth >= 0) params.depth = depth;
+      if (componentDepth !== undefined && componentDepth >= 0) params.componentDepth = componentDepth;
       if (includeHidden !== undefined) params.includeHidden = includeHidden;
+      if (compact !== undefined) params.compact = compact;
       if (dedupeStyles !== undefined) params.dedupeStyles = dedupeStyles;
       if (dedupeComponents !== undefined) params.dedupeComponents = dedupeComponents;
       return renderResponse(() =>
-        node.sendWithParams("get_design_context", undefined, params, fileKey)
+        node.sendWithParams(
+          "get_design_context",
+          nodeId ? [nodeId] : undefined,
+          params,
+          fileKey
+        )
       );
     }
   );
 
   server.tool(
     "search_nodes",
-    "Search nodes within the current page or a specific subtree by case-insensitive name substring and/or node types. Returns bounded matches with visibility and bounds.",
+    "Search nodes within the current page or a specific subtree by case-insensitive name and/or text content substring (matchText defaults to true) and/or node types. Returns bounded matches with visibility, rounded bounds, and TEXT snippets.",
     toolInputSchemas.search_nodes.shape,
     async ({ nodeId, fileKey, ...params }): Promise<ToolResult> =>
       renderResponse(() =>
         node.sendWithParams("search_nodes", nodeId ? [nodeId] : undefined, params, fileKey)
       )
+  );
+
+  server.tool(
+    "get_local_components",
+    "List local COMPONENT and COMPONENT_SET definitions across all pages or one specified pageId (dynamic-page safe). Supports optional name substring query and limit.",
+    toolInputSchemas.get_local_components.shape,
+    async ({ fileKey, ...params }): Promise<ToolResult> =>
+      renderResponse(() =>
+        node.sendWithParams("get_local_components", undefined, params, fileKey)
+      )
+  );
+
+  server.tool(
+    "get_fonts",
+    "Count unique font family/style pairs used in the current page or a specific subtree, resolving mixed-font text ranges when available.",
+    toolInputSchemas.get_fonts.shape,
+    async ({ nodeId, fileKey, ...params }): Promise<ToolResult> =>
+      renderResponse(() =>
+        node.sendWithParams("get_fonts", nodeId ? [nodeId] : undefined, params, fileKey)
+      )
+  );
+
+  server.tool(
+    "reorder_nodes",
+    "Reorder one or more nodes within their parent container's layer stack (bringToFront, sendToBack, bringForward, sendBackward).",
+    reorderNodesShape.shape,
+    async (args): Promise<ToolResult> => {
+      const parsed = parseToolInput(toolInputSchemas.reorder_nodes, args);
+      if (!parsed.success) return parsed.error;
+      const { nodeId, nodeIds, fileKey, ...params } = parsed.data;
+      const ids = nodeIds ?? (nodeId !== undefined ? [nodeId] : []);
+      return renderResponse(() => node.sendWithParams("reorder_nodes", ids, params, fileKey));
+    }
   );
 
   server.tool(
@@ -402,7 +457,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "set_node_properties",
-    "Patch common node properties such as name, position, size, visibility, opacity, and corner radius. Accepts either a single nodeId or a nodeIds array to apply the same changes to multiple nodes in one call. Only supported properties for the target node type may be changed. Use set_solid_fill or set_gradient_fill to change paints. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
+    "Patch common node properties such as name, position, size, visibility, locked, blendMode, opacity, and corner radius. Accepts either a single nodeId or a nodeIds array to apply the same changes to multiple nodes in one call. Only supported properties for the target node type may be changed. Use set_solid_fill or set_gradient_fill to change paints. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
     setNodePropertiesShape.shape,
     async (args): Promise<ToolResult> => {
       const parsed = parseToolInput(toolInputSchemas.set_node_properties, args);
