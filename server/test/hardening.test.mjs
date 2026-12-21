@@ -3,8 +3,11 @@ import http from "node:http";
 import { describe, it } from "node:test";
 import WebSocket from "ws";
 import { isAllowedWsOrigin, verifyBridgeToken } from "../dist/bridge.js";
-import { Leader } from "../dist/leader.js";
+import { classifyPingResponse, Election } from "../dist/election.js";
+import { BRIDGE_SERVER_ID, Leader } from "../dist/leader.js";
+import { Node } from "../dist/node.js";
 import { validateRpc } from "../dist/schema.js";
+import { Role } from "../dist/types.js";
 import { VERSION } from "../dist/version.js";
 
 const httpPost = (port, path, body, headers = {}) =>
@@ -200,6 +203,7 @@ describe("Leader runtime hardening", () => {
       const ping = await httpGet(port, "/ping");
       assert.equal(ping.status, 200);
       assert.equal(ping.body.status, "ok");
+      assert.equal(ping.body.server, BRIDGE_SERVER_ID);
       assert.equal(ping.body.version, VERSION);
 
       // Evil browser Origin must be rejected on /ws
@@ -248,6 +252,55 @@ describe("Leader runtime hardening", () => {
         delete process.env.FIGMA_BRIDGE_TOKEN;
       } else {
         process.env.FIGMA_BRIDGE_TOKEN = prevToken;
+      }
+    }
+  });
+
+  it("refuses to follow an alien server on /ping and promotes after it exits", async () => {
+    assert.equal(classifyPingResponse(false, null), "unreachable");
+    assert.equal(classifyPingResponse(true, { status: "ok", version: "0.0.8" }), "alien");
+    assert.equal(
+      classifyPingResponse(true, { status: "ok", server: BRIDGE_SERVER_ID, version: VERSION }),
+      "compatible"
+    );
+
+    const port = await getEphemeralPort();
+    const alien = http.createServer((req, res) => {
+      if (req.url === "/ping") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", version: "0.0.8" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => alien.listen(port, "127.0.0.1", resolve));
+
+    const node = new Node(port, "127.0.0.1");
+    const election = new Election(port, node);
+    try {
+      await election.start();
+      assert.equal(node.role, Role.Unknown);
+      assert.match(node.getPortConflict() ?? "", /PORT CONFLICT/);
+      const sendResult = await node.send("get_metadata");
+      assert.match(sendResult.error ?? "", /PORT CONFLICT/);
+
+      await new Promise((resolve) => alien.close(resolve));
+      // Simulate the next election cycle taking over once the alien process exits.
+      election.stop();
+      const recoveryElection = new Election(port, node);
+      try {
+        await recoveryElection.start();
+        assert.equal(node.role, Role.Leader);
+        assert.equal(node.getPortConflict(), null);
+      } finally {
+        recoveryElection.stop();
+      }
+    } finally {
+      election.stop();
+      node.stop();
+      if (alien.listening) {
+        await new Promise((resolve) => alien.close(resolve));
       }
     }
   });

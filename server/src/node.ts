@@ -12,6 +12,7 @@ export class Node {
   private _role: Role = Role.Unknown;
   private leader: Leader | null = null;
   private follower: Follower;
+  private portConflictMessage: string | null = null;
 
   constructor(
     private port: number,
@@ -35,6 +36,14 @@ export class Node {
     }
   }
 
+  setPortConflict(message: string | null): void {
+    this.portConflictMessage = message;
+  }
+
+  getPortConflict(): string | null {
+    return this.portConflictMessage;
+  }
+
   send(
     requestType: ParamlessToolName,
     nodeIds?: string[],
@@ -42,6 +51,13 @@ export class Node {
   ): Promise<BridgeResponse> {
     if (this._role === Role.Leader && this.leader) {
       return this.leader.getBridge().send(requestType, nodeIds, fileKey);
+    }
+    if (this.portConflictMessage !== null) {
+      return Promise.resolve({
+        type: requestType,
+        requestId: "",
+        error: this.portConflictMessage,
+      });
     }
     return this.follower.send(requestType, nodeIds, fileKey);
   }
@@ -54,6 +70,13 @@ export class Node {
   ): Promise<BridgeResponse> {
     if (this._role === Role.Leader && this.leader) {
       return this.leader.getBridge().sendWithParams(requestType, nodeIds, params, fileKey);
+    }
+    if (this.portConflictMessage !== null) {
+      return Promise.resolve({
+        type: requestType,
+        requestId: "",
+        error: this.portConflictMessage,
+      });
     }
     return this.follower.sendWithParams(requestType, nodeIds, params, fileKey);
   }
@@ -74,6 +97,7 @@ export class Node {
 
     this.leader = leader;
     this._role = Role.Leader;
+    this.portConflictMessage = null;
     console.error("Became LEADER");
   }
 
@@ -86,6 +110,7 @@ export class Node {
     }
 
     this._role = Role.Follower;
+    this.portConflictMessage = null;
     console.error("Became FOLLOWER");
   }
 
@@ -95,5 +120,6 @@ export class Node {
       this.leader = null;
     }
     this._role = Role.Unknown;
+    this.portConflictMessage = null;
   }
 }

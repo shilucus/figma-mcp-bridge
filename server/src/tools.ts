@@ -149,6 +149,10 @@ export function registerTools(server: McpServer, node: Node, port: number): void
       try {
         let files = node.listConnectedFiles();
         if (files === undefined) {
+          const conflict = node.getPortConflict();
+          if (conflict) {
+            throw new Error(conflict);
+          }
           // Follower: fetch via RPC from leader
           const follower = new Follower(`http://localhost:${port}`);
           files = await follower.listConnectedFiles();

@@ -8,6 +8,8 @@ import type { ScreenshotSender } from "./tools.js";
 import type { RPCRequest, RPCResponse } from "./types.js";
 import { VERSION } from "./version.js";
 
+export const BRIDGE_SERVER_ID = "figma-mcp-bridge";
+
 const loopback = new BlockList();
 loopback.addSubnet("127.0.0.0", 8, "ipv4");
 loopback.addAddress("::1", "ipv6");
@@ -47,7 +49,7 @@ export class Leader {
       const server = http.createServer((req, res) => {
         if (req.url === "/ping" && req.method === "GET") {
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ status: "ok", version: VERSION }));
+          res.end(JSON.stringify({ status: "ok", server: BRIDGE_SERVER_ID, version: VERSION }));
           return;
         }
 
