@@ -23,6 +23,13 @@ export const dispatch = async (request: ServerRequest): Promise<PluginResponse> 
     // The server validates params against this tool's schema before sending them.
     const run = operation.run as (input: { nodeIds: string[]; params: unknown }) => unknown;
     const data = await run({ nodeIds, params });
+    if (
+      operation.access === "write" &&
+      typeof figma !== "undefined" &&
+      typeof figma.commitUndo === "function"
+    ) {
+      figma.commitUndo();
+    }
     return { type, requestId, data };
   } catch (error) {
     return { type, requestId, error: error instanceof Error ? error.message : String(error) };

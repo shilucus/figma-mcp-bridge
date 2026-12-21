@@ -57,6 +57,12 @@ type SerializedStyles = {
   cornerSmoothing?: number;
   autoLayout?: SerializedAutoLayout;
   padding?: { top: number; right: number; bottom: number; left: number };
+  /** Flex child sizing and placement properties (emitted when present/non-default). */
+  layoutSizingHorizontal?: string;
+  layoutSizingVertical?: string;
+  layoutGrow?: number;
+  layoutAlign?: string;
+  layoutPositioning?: string;
   clipsContent?: boolean;
   rotation?: number;
   constraints?: { horizontal: string; vertical: string };
@@ -328,11 +334,11 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
   if ("strokes" in node) {
     styles.strokes = serializePaints(node.strokes);
   }
-  if ("fillStyleId" in node) {
+  if ("fillStyleId" in node && node.fillStyleId !== "") {
     styles.fillStyleId = isMixed(node.fillStyleId) ? "mixed" : node.fillStyleId;
   }
-  if ("strokeStyleId" in node) {
-    styles.strokeStyleId = node.strokeStyleId;
+  if ("strokeStyleId" in node && node.strokeStyleId !== "") {
+    styles.strokeStyleId = isMixed(node.strokeStyleId) ? "mixed" : node.strokeStyleId;
   }
   if ("strokeWeight" in node) {
     styles.strokeWeight = isMixed(node.strokeWeight) ? "mixed" : (node.strokeWeight as number);
@@ -405,6 +411,22 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
     }
   }
 
+  if ("layoutSizingHorizontal" in node) {
+    styles.layoutSizingHorizontal = node.layoutSizingHorizontal as string;
+  }
+  if ("layoutSizingVertical" in node) {
+    styles.layoutSizingVertical = node.layoutSizingVertical as string;
+  }
+  if ("layoutGrow" in node && (node.layoutGrow as number) !== 0) {
+    styles.layoutGrow = node.layoutGrow as number;
+  }
+  if ("layoutAlign" in node && (node.layoutAlign as string) !== "INHERIT") {
+    styles.layoutAlign = node.layoutAlign as string;
+  }
+  if ("layoutPositioning" in node && (node.layoutPositioning as string) !== "AUTO") {
+    styles.layoutPositioning = node.layoutPositioning as string;
+  }
+
   if ("clipsContent" in node) {
     styles.clipsContent = node.clipsContent as boolean;
   }
@@ -429,10 +451,16 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
  */
 export type SerializableNode = SceneNode | PageNode;
 
+export type SerializeOptions = {
+  /** Include children whose `visible` property is `false` (default false). */
+  includeHidden?: boolean;
+};
+
 const serializeTree = async (
   node: SerializableNode,
   context: SerializeContext,
-  remainingDepth: number
+  remainingDepth: number,
+  options: SerializeOptions = {}
 ): Promise<SerializedNode> => {
   const base: SerializedNode = {
     id: node.id,
@@ -461,14 +489,16 @@ const serializeTree = async (
   }
 
   if ("children" in node) {
-    const visibleChildren = node.children.filter((child) => child.visible !== false);
+    const children = options.includeHidden
+      ? node.children
+      : node.children.filter((child) => child.visible !== false);
     if (remainingDepth <= 0) {
-      return { ...base, childCount: visibleChildren.length };
+      return { ...base, childCount: children.length };
     }
     return {
       ...base,
       children: await Promise.all(
-        visibleChildren.map((child) => serializeTree(child, context, remainingDepth - 1))
+        children.map((child) => serializeTree(child, context, remainingDepth - 1, options))
       ),
     };
   }
@@ -478,15 +508,17 @@ const serializeTree = async (
 
 export const serializeNode = (
   node: SerializableNode,
-  context: SerializeContext = createSerializeContext()
-): Promise<SerializedNode> => serializeTree(node, context, Infinity);
+  context: SerializeContext = createSerializeContext(),
+  options: SerializeOptions = {}
+): Promise<SerializedNode> => serializeTree(node, context, Infinity, options);
 
 /**
  * Like `serializeNode`, but stops `maxDepth` levels below `node`, reporting how
- * many visible children were left out.
+ * many children were left out.
  */
 export const serializeWithDepth = (
   node: SerializableNode,
   maxDepth: number,
-  context: SerializeContext = createSerializeContext()
-): Promise<SerializedNode> => serializeTree(node, context, maxDepth);
+  context: SerializeContext = createSerializeContext(),
+  options: SerializeOptions = {}
+): Promise<SerializedNode> => serializeTree(node, context, maxDepth, options);
