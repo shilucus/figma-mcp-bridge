@@ -3,8 +3,7 @@ import { BlockList } from "node:net";
 import type { Duplex } from "node:stream";
 import { Bridge, verifyBridgeToken } from "./bridge.js";
 import { validateRpc } from "./schema.js";
-import { executeSaveScreenshots, isRunScriptEnabled } from "./tools.js";
-import type { ScreenshotSender } from "./tools.js";
+import { isRunScriptEnabled } from "./tools.js";
 import type { RPCRequest, RPCResponse } from "./types.js";
 import { VERSION } from "./version.js";
 
@@ -144,16 +143,13 @@ export class Leader {
         const { request } = validation;
         const fileKey = rpcReq.fileKey;
 
-        // Currently the only tool that is not forwarded to the plugin is save_screenshots
-        // If more are added we need to refactor to a better abstraction.
+        // save_screenshots writes to the caller's workspace cwd, so it must execute
+        // locally in the MCP server process rather than inside the leader over /rpc.
         if (request.tool === "save_screenshots") {
-          const { items, format, scale, clip } = request.params;
-          const sender: ScreenshotSender = {
-            sendWithParams: (requestType, nodeIds, sendParams) =>
-              this.bridge.sendWithParams(requestType, nodeIds, sendParams, fileKey),
-          };
-          const result = await executeSaveScreenshots(sender, items, format, scale, clip);
-          this.sendJSON(res, 200, { data: result });
+          this.sendJSON(res, 400, {
+            error:
+              "save_screenshots must execute locally in the MCP server process and cannot be forwarded over /rpc.",
+          });
           return;
         }
 

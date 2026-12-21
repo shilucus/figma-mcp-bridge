@@ -415,7 +415,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
     async ({ nodeId, nodeIds, format, scale, clip, fileKey }): Promise<ToolResult> => {
       const params: PluginParamsMap["get_screenshot"] = {};
       if (format) params.format = format;
-      if (scale !== undefined && scale > 0) params.scale = scale;
+      if (scale !== undefined) params.scale = scale;
       if (clip !== undefined) params.clip = clip;
       const ids = nodeIds ?? (nodeId !== undefined ? [nodeId] : undefined);
       return renderResponse(() => node.sendWithParams("get_screenshot", ids, params, fileKey));
@@ -1923,6 +1923,7 @@ function getSingleScreenshotExport(data: unknown): ScreenshotExport {
     typeof (first as { nodeId?: unknown }).nodeId !== "string" ||
     typeof (first as { nodeName?: unknown }).nodeName !== "string" ||
     typeof (first as { base64?: unknown }).base64 !== "string" ||
+    (first as { base64: string }).base64.length === 0 ||
     typeof (first as { width?: unknown }).width !== "number" ||
     typeof (first as { height?: unknown }).height !== "number"
   ) {
@@ -2103,8 +2104,11 @@ async function writeBase64ToFile(
  */
 function resolveScale(itemScale?: number, defaultScale?: number): number | undefined {
   const resolvedScale = itemScale ?? defaultScale;
-  if (resolvedScale === undefined || resolvedScale <= 0) {
+  if (resolvedScale === undefined) {
     return undefined;
+  }
+  if (!Number.isFinite(resolvedScale) || resolvedScale <= 0 || resolvedScale > 4) {
+    throw new Error(`Invalid scale: ${String(resolvedScale)}. Expected 0 < scale <= 4.`);
   }
   return resolvedScale;
 }

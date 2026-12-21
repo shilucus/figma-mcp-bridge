@@ -168,6 +168,33 @@ describe("validateRpc schema checks for new and updated tools", () => {
       null
     );
   });
+
+  it("validates get_screenshot and save_screenshots scale bounds (0 < scale <= 4)", () => {
+    assert.equal(validateRpc("get_screenshot", ["1:2"], { scale: 1 }).error, null);
+    assert.equal(validateRpc("get_screenshot", ["1:2"], { scale: 4 }).error, null);
+    assert.notEqual(validateRpc("get_screenshot", ["1:2"], { scale: 0 }).error, null);
+    assert.notEqual(validateRpc("get_screenshot", ["1:2"], { scale: -1 }).error, null);
+    assert.notEqual(validateRpc("get_screenshot", ["1:2"], { scale: 5 }).error, null);
+
+    const validSave = validateRpc("save_screenshots", undefined, {
+      items: [{ nodeId: "1:2", outputPath: "out.png", scale: 2 }],
+      scale: 4,
+    });
+    assert.equal(validSave.error, null);
+    assert.notEqual(
+      validateRpc("save_screenshots", undefined, {
+        items: [{ nodeId: "1:2", outputPath: "out.png", scale: 0 }],
+      }).error,
+      null
+    );
+    assert.notEqual(
+      validateRpc("save_screenshots", undefined, {
+        items: [{ nodeId: "1:2", outputPath: "out.png" }],
+        scale: 5,
+      }).error,
+      null
+    );
+  });
 });
 
 describe("security helpers", () => {
@@ -244,6 +271,19 @@ describe("Leader runtime hardening", () => {
       assert.equal(rpcAllowed.status, 200);
       assert.equal(rpcAllowed.body.data.length, 1);
       assert.equal(rpcAllowed.body.data[0].pluginVersion, "0.0.30");
+
+      // /rpc must refuse save_screenshots so callers cannot write to the leader's cwd
+      const rpcSaveDenied = await httpPost(
+        port,
+        "/rpc",
+        {
+          tool: "save_screenshots",
+          params: { items: [{ nodeId: "1:2", outputPath: "out.png" }] },
+        },
+        { "x-bridge-token": "test-secret-token" }
+      );
+      assert.equal(rpcSaveDenied.status, 400);
+      assert.match(rpcSaveDenied.body.error ?? "", /save_screenshots must execute locally/);
 
       okWs.close();
     } finally {

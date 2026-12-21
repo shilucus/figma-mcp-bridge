@@ -2170,7 +2170,13 @@ export const toolInputSchemas = {
     format: createExportFormatSchema()
       .optional()
       .describe("Export format: PNG (default) or SVG or JPG or PDF"),
-    scale: z.number().optional().describe("Export scale for raster formats (default 2)"),
+    scale: z
+      .number()
+      .finite()
+      .positive()
+      .max(4)
+      .optional()
+      .describe("Export scale for raster formats (0 < scale <= 4, default 2)"),
     clip: z
       .boolean()
       .optional()
@@ -2355,8 +2361,11 @@ export const toolInputSchemas = {
             .describe("Per-item export format override: PNG, SVG, JPG, or PDF"),
           scale: z
             .number()
+            .finite()
+            .positive()
+            .max(4)
             .optional()
-            .describe("Per-item export scale override for raster formats"),
+            .describe("Per-item export scale override for raster formats (0 < scale <= 4)"),
           clip: z
             .boolean()
             .optional()
@@ -2370,7 +2379,13 @@ export const toolInputSchemas = {
     format: createExportFormatSchema()
       .optional()
       .describe("Default export format: PNG (default) or SVG or JPG or PDF"),
-    scale: z.number().optional().describe("Default export scale for raster formats (default 2)"),
+    scale: z
+      .number()
+      .finite()
+      .positive()
+      .max(4)
+      .optional()
+      .describe("Default export scale for raster formats (0 < scale <= 4, default 2)"),
     clip: z
       .boolean()
       .optional()
