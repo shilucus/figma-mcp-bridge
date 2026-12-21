@@ -1,4 +1,5 @@
 import { requirePrototypes } from "../figma/editor";
+import { ensureOwningPageLoaded } from "../figma/lookup";
 import { scanPrototype } from "../prototype/reader";
 import type { OperationInput } from "../registry";
 import { dedupeDesignContextComponents, deduplicateStyles } from "./dedupe";
@@ -33,6 +34,7 @@ export const getDocument = async ({ params }: OperationInput<"get_document">) =>
       throw new Error(`Node ${params.pageId} is a ${found.type}, not a PAGE`);
     }
     targetPage = found;
+    await ensureOwningPageLoaded(targetPage);
   }
   const depth = params.depth !== undefined ? Math.max(0, Math.floor(params.depth)) : 2;
   const compact = params.compact ?? true;
@@ -58,6 +60,7 @@ export const getNode = async ({ nodeIds, params }: OperationInput<"get_node">) =
     if (!node || node.type === "DOCUMENT") {
       return null;
     }
+    await ensureOwningPageLoaded(node);
     let maxDepth = Number.POSITIVE_INFINITY;
     if (params.depth !== undefined) {
       maxDepth = Math.max(0, Math.floor(params.depth));
@@ -123,6 +126,7 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
       throw new Error(`Node not found: ${targetNodeId}`);
     }
     rootNodes = [target];
+    await ensureOwningPageLoaded(target);
     targetPage = findOwningPage(target);
   } else {
     rootNodes = selection.length > 0 ? selection : [figma.currentPage];

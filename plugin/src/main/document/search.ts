@@ -1,3 +1,4 @@
+import { ensureOwningPageLoaded } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 import { roundNumber } from "./serializeNode";
 
@@ -40,6 +41,7 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
   if (!root || root.type === "DOCUMENT") {
     throw new Error(scopeId ? `Node not found: ${scopeId}` : "Current page is unavailable");
   }
+  await ensureOwningPageLoaded(root);
 
   const query = params.query ? params.query.toLowerCase() : "";
   const typeFilter = params.types && params.types.length > 0 ? new Set(params.types) : null;
@@ -138,6 +140,7 @@ export const getAnnotations = async ({ nodeIds }: OperationInput<"get_annotation
   if (!root || root.type === "DOCUMENT") {
     throw new Error(scopeId ? `Node not found: ${scopeId}` : "Current page is unavailable");
   }
+  await ensureOwningPageLoaded(root);
 
   const annotatedNodes: Array<{
     nodeId: string;

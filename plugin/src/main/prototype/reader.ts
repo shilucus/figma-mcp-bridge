@@ -6,6 +6,8 @@
  * names, and destinations to the screen and page that contain them.
  */
 
+import { ensureOwningPageLoaded } from "../figma/lookup";
+
 const DEFAULT_MAX_NODES = 5000;
 const DEFAULT_MAX_SCREENS = 25;
 
@@ -189,6 +191,7 @@ class PrototypeReader {
   private readonly getCollection = memoize((id) =>
     figma.variables.getVariableCollectionByIdAsync(id)
   );
+  private readonly loadedPageIds = new Set<string>();
 
   async scan(
     root: BaseNode,
@@ -242,6 +245,7 @@ class PrototypeReader {
       const fromScreen = toRef(screen);
       trace.screens.push({ ...fromScreen, depth, reachedVia });
 
+      await ensureOwningPageLoaded(screen, this.loadedPageIds);
       const scan = await this.scan(screen, { maxNodes: maxNodesPerScreen });
       trace.truncated ||= scan.truncated;
 
@@ -404,7 +408,7 @@ export async function scanPrototype(
   root: PageNode | SceneNode,
   options?: ScanOptions
 ): Promise<ScanResult> {
-  if (root.type === "PAGE") await root.loadAsync();
+  await ensureOwningPageLoaded(root);
   return new PrototypeReader().scan(root, options);
 }
 

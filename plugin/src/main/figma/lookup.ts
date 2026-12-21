@@ -25,3 +25,19 @@ export const getParentNodeById = async (parentId: string): Promise<BaseNode & Ch
   }
   return parent;
 };
+
+export const ensureOwningPageLoaded = async (
+  node: BaseNode,
+  loadedPageIds?: Set<string>
+): Promise<void> => {
+  for (let current: BaseNode | null = node; current; current = current.parent) {
+    if (current.type === "PAGE") {
+      if (loadedPageIds?.has(current.id)) return;
+      if (typeof current.loadAsync === "function") {
+        await current.loadAsync();
+      }
+      loadedPageIds?.add(current.id);
+      return;
+    }
+  }
+};

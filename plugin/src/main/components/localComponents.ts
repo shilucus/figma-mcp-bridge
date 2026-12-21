@@ -67,9 +67,12 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
   let truncated = false;
   let pagesScanned = 0;
 
+  const bothCapsReached = () =>
+    components.length >= limit && (!includeComponentSets || componentSets.length >= limit);
+
   for (const page of pages) {
-    // Stop before calling loadAsync() on remaining pages once the component limit is reached.
-    if (components.length >= limit) {
+    // Stop before calling loadAsync() on remaining pages once caps are reached.
+    if (bothCapsReached()) {
       truncated = true;
       break;
     }
@@ -79,11 +82,26 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
     pagesScanned++;
     const matches = collectComponentNodes(page);
     for (const node of matches) {
-      if (query && !node.name.toLowerCase().includes(query)) {
-        continue;
+      const parentIsSet = node.parent?.type === "COMPONENT_SET";
+      if (query) {
+        const nameMatches = node.name.toLowerCase().includes(query);
+        const parentNameMatches =
+          node.type === "COMPONENT" &&
+          parentIsSet &&
+          node.parent !== null &&
+          typeof node.parent.name === "string" &&
+          node.parent.name.toLowerCase().includes(query);
+        if (!nameMatches && !parentNameMatches) {
+          continue;
+        }
       }
       if (node.type === "COMPONENT_SET") {
         if (includeComponentSets) {
+          if (componentSets.length >= limit) {
+            truncated = true;
+            if (bothCapsReached()) break;
+            continue;
+          }
           componentSets.push({
             id: node.id,
             name: node.name,
@@ -96,12 +114,11 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
       }
       if (components.length >= limit) {
         truncated = true;
-        if (!includeComponentSets) {
+        if (bothCapsReached()) {
           break;
         }
         continue;
       }
-      const parentIsSet = node.parent?.type === "COMPONENT_SET";
       const vp = safeReadVariantProperties(node);
       components.push({
         id: node.id,

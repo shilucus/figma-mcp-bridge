@@ -1,3 +1,4 @@
+import { ensureOwningPageLoaded } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 
 /**
@@ -10,6 +11,7 @@ export const getFonts = async ({ nodeIds, params }: OperationInput<"get_fonts">)
   if (!root || root.type === "DOCUMENT") {
     throw new Error(scopeId ? `Node not found: ${scopeId}` : "Current page is unavailable");
   }
+  await ensureOwningPageLoaded(root);
 
   const includeHidden = params.includeHidden === true;
   const counts = new Map<string, { family: string; style: string; nodeCount: number }>();
