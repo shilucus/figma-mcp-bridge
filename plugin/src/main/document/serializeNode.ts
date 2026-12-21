@@ -23,7 +23,7 @@ type SerializedBinding = VariableRef | VariableRef[] | Record<string, VariableRe
 type SerializedVariableMode = { collection?: string; modeId: string; mode?: string };
 
 // --- Serialized auto-layout ---
-type SerializedAutoLayout = {
+type SerializedFlexAutoLayout = {
   direction: "HORIZONTAL" | "VERTICAL";
   gap: number;
   primaryAxisAlign: string;
@@ -31,14 +31,33 @@ type SerializedAutoLayout = {
   primaryAxisSizing: string;
   counterAxisSizing: string;
   wrap?: string;
-  counterAxisSpacing?: number;
+  counterAxisSpacing?: number | null;
 };
+
+type SerializedGridTrack = {
+  type?: string;
+  value?: number;
+};
+
+type SerializedGridAutoLayout = {
+  direction: "GRID";
+  gridRowCount?: number;
+  gridColumnCount?: number;
+  gridRowGap?: number;
+  gridColumnGap?: number;
+  gridRowSizes?: SerializedGridTrack[];
+  gridColumnSizes?: SerializedGridTrack[];
+};
+
+type SerializedAutoLayout = SerializedFlexAutoLayout | SerializedGridAutoLayout;
 
 // --- Serialized styles ---
 type SerializedStyles = {
   opacity?: number;
   blendMode?: string;
   visible?: boolean;
+  isMask?: boolean;
+  maskType?: string;
   fills?: SerializedPaint[] | "mixed";
   fillStyleId?: string | "mixed";
   fillStyleName?: string;
@@ -46,6 +65,7 @@ type SerializedStyles = {
   strokeStyleId?: string | "mixed";
   strokeStyleName?: string;
   strokeWeight?: number | "mixed";
+  strokeWeights?: { top: number; right: number; bottom: number; left: number };
   strokeAlign?: string;
   dashPattern?: number[];
   effects?: SerializedEffect[];
@@ -65,11 +85,21 @@ type SerializedStyles = {
   layoutGrow?: number;
   layoutAlign?: string;
   layoutPositioning?: string;
+  minWidth?: number;
+  maxWidth?: number;
+  minHeight?: number;
+  maxHeight?: number;
+  strokesIncludedInLayout?: boolean;
+  overflowDirection?: string;
   clipsContent?: boolean;
   rotation?: number;
   constraints?: { horizontal: string; vertical: string };
   textStyleId?: string | "mixed";
   textStyleName?: string;
+  textCase?: string | "mixed";
+  textTruncation?: string;
+  maxLines?: number;
+  paragraphSpacing?: number;
   effectStyleId?: string;
   effectStyleName?: string;
   gridStyleId?: string;
@@ -87,6 +117,7 @@ export type SerializedTextSegment = {
   fontStyle?: string;
   fontWeight?: number | "mixed";
   textDecoration?: string | "mixed";
+  textCase?: string;
   fills?: SerializedPaint[] | "mixed";
   lineHeight?: { value?: number; unit: string } | "mixed";
   letterSpacing?: { value: number; unit: string } | "mixed";
@@ -391,6 +422,17 @@ const getBounds = (node: SerializableNode): SerializedBounds | undefined => {
   return undefined;
 };
 
+const serializeGridTracks = (tracks: unknown): SerializedGridTrack[] | undefined => {
+  if (!Array.isArray(tracks) || tracks.length === 0) return undefined;
+  return tracks.map((track) => {
+    const t = track as { type?: unknown; value?: unknown };
+    return {
+      ...(typeof t.type === "string" ? { type: t.type } : {}),
+      ...(typeof t.value === "number" ? { value: roundNumber(t.value, 2) } : {}),
+    };
+  });
+};
+
 const serializeTextSegments = (node: TextNode): SerializedTextSegment[] | undefined => {
   if (typeof node.getStyledTextSegments !== "function") return undefined;
   try {
@@ -402,6 +444,7 @@ const serializeTextSegments = (node: TextNode): SerializedTextSegment[] | undefi
       "lineHeight",
       "letterSpacing",
       "textDecoration",
+      "textCase",
     ]);
     return segments.map((seg) => ({
       start: seg.start,
@@ -412,6 +455,7 @@ const serializeTextSegments = (node: TextNode): SerializedTextSegment[] | undefi
       fontStyle: seg.fontName?.style,
       fontWeight: seg.fontWeight,
       textDecoration: seg.textDecoration,
+      ...(seg.textCase && seg.textCase !== "ORIGINAL" ? { textCase: seg.textCase } : {}),
       fills: serializePaints(seg.fills),
       lineHeight: serializeLineHeight(seg.lineHeight),
       letterSpacing: serializeLetterSpacing(seg.letterSpacing),
@@ -430,7 +474,19 @@ const compactStyles = (styles: SerializedStyles): SerializedStyles => {
   if (Array.isArray(out.strokes) && out.strokes.length === 0) {
     delete out.strokes;
     delete out.strokeWeight;
+    delete out.strokeWeights;
     delete out.strokeAlign;
+    if (out.boundVariables && typeof out.boundVariables === "object") {
+      const bv = { ...(out.boundVariables as Record<string, SerializedBinding>) };
+      if ("strokes" in bv) {
+        delete bv.strokes;
+        if (Object.keys(bv).length === 0) {
+          delete out.boundVariables;
+        } else {
+          out.boundVariables = bv;
+        }
+      }
+    }
   }
   if (out.cornerRadius === 0 && !out.cornerRadii) delete out.cornerRadius;
   if (out.clipsContent === false) delete out.clipsContent;
@@ -446,9 +502,15 @@ const compactStyles = (styles: SerializedStyles): SerializedStyles => {
   if (out.layoutSizingVertical === "FIXED") delete out.layoutSizingVertical;
   if (out.autoLayout && typeof out.autoLayout === "object") {
     const al = { ...(out.autoLayout as SerializedAutoLayout) };
-    if (al.wrap === "NO_WRAP") {
+    if (al.direction !== "GRID" && al.wrap === "NO_WRAP") {
       delete al.wrap;
-      if (al.counterAxisSpacing === 0) delete al.counterAxisSpacing;
+      if (
+        al.counterAxisSpacing === 0 ||
+        al.counterAxisSpacing === null ||
+        al.counterAxisSpacing === undefined
+      ) {
+        delete al.counterAxisSpacing;
+      }
     }
     out.autoLayout = al;
   }
@@ -492,6 +554,18 @@ const serializeText = (node: TextNode, base: SerializedNode, options: SerializeO
     textAlignHorizontal: isMixed(node.textAlignHorizontal) ? "mixed" : node.textAlignHorizontal,
     textAlignVertical: isMixed(node.textAlignVertical) ? "mixed" : node.textAlignVertical,
     textAutoResize: node.textAutoResize,
+    ...("textCase" in node && (isMixed(node.textCase) || (node.textCase && node.textCase !== "ORIGINAL"))
+      ? { textCase: isMixed(node.textCase) ? "mixed" : node.textCase }
+      : {}),
+    ...("textTruncation" in node && node.textTruncation && node.textTruncation !== "DISABLED"
+      ? { textTruncation: node.textTruncation }
+      : {}),
+    ...("maxLines" in node && typeof node.maxLines === "number" ? { maxLines: node.maxLines } : {}),
+    ...("paragraphSpacing" in node &&
+    typeof node.paragraphSpacing === "number" &&
+    roundNumber(node.paragraphSpacing, 2) !== 0
+      ? { paragraphSpacing: roundNumber(node.paragraphSpacing, 2) }
+      : {}),
   } as SerializedStyles;
   const hasMixedStyle =
     isMixed(node.fontName) ||
@@ -500,7 +574,9 @@ const serializeText = (node: TextNode, base: SerializedNode, options: SerializeO
     isMixed(node.fills) ||
     isMixed(node.lineHeight) ||
     isMixed(node.letterSpacing) ||
-    isMixed(node.textDecoration);
+    isMixed(node.textDecoration) ||
+    ("textCase" in node && isMixed(node.textCase)) ||
+    ("textStyleId" in node && isMixed(node.textStyleId));
   const shouldEmitSegments =
     options.includeTextSegments === true ||
     (options.includeTextSegments === "auto" && hasMixedStyle);
@@ -531,6 +607,12 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
   if ("visible" in node) {
     styles.visible = node.visible;
   }
+  if ("isMask" in node && node.isMask === true) {
+    styles.isMask = true;
+    if ("maskType" in node && node.maskType) {
+      styles.maskType = node.maskType as string;
+    }
+  }
 
   if ("fills" in node) {
     styles.fills = serializePaints(node.fills);
@@ -548,6 +630,27 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
     styles.strokeWeight = isMixed(node.strokeWeight)
       ? "mixed"
       : roundNumber(node.strokeWeight as number, 2);
+  }
+  if (styles.strokeWeight === "mixed" && "strokeTopWeight" in node) {
+    const n = node as unknown as {
+      strokeTopWeight?: number;
+      strokeRightWeight?: number;
+      strokeBottomWeight?: number;
+      strokeLeftWeight?: number;
+    };
+    if (
+      typeof n.strokeTopWeight === "number" &&
+      typeof n.strokeRightWeight === "number" &&
+      typeof n.strokeBottomWeight === "number" &&
+      typeof n.strokeLeftWeight === "number"
+    ) {
+      styles.strokeWeights = {
+        top: roundNumber(n.strokeTopWeight, 2),
+        right: roundNumber(n.strokeRightWeight, 2),
+        bottom: roundNumber(n.strokeBottomWeight, 2),
+        left: roundNumber(n.strokeLeftWeight, 2),
+      };
+    }
   }
   if ("strokeAlign" in node) {
     styles.strokeAlign = node.strokeAlign as string;
@@ -594,7 +697,29 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
 
   if ("layoutMode" in node) {
     const mode = node.layoutMode as string;
-    if (mode !== "NONE") {
+    if (mode === "GRID") {
+      const gridNode = node as unknown as Record<string, unknown>;
+      const gridAutoLayout: SerializedGridAutoLayout = {
+        direction: "GRID",
+        ...(typeof gridNode.gridRowCount === "number"
+          ? { gridRowCount: gridNode.gridRowCount }
+          : {}),
+        ...(typeof gridNode.gridColumnCount === "number"
+          ? { gridColumnCount: gridNode.gridColumnCount }
+          : {}),
+        ...(typeof gridNode.gridRowGap === "number"
+          ? { gridRowGap: roundNumber(gridNode.gridRowGap, 2) }
+          : {}),
+        ...(typeof gridNode.gridColumnGap === "number"
+          ? { gridColumnGap: roundNumber(gridNode.gridColumnGap, 2) }
+          : {}),
+      };
+      const rowSizes = serializeGridTracks(gridNode.gridRowSizes);
+      if (rowSizes) gridAutoLayout.gridRowSizes = rowSizes;
+      const colSizes = serializeGridTracks(gridNode.gridColumnSizes);
+      if (colSizes) gridAutoLayout.gridColumnSizes = colSizes;
+      styles.autoLayout = gridAutoLayout;
+    } else if (mode !== "NONE") {
       styles.autoLayout = {
         direction: mode as "HORIZONTAL" | "VERTICAL",
         gap: roundNumber((node as FrameNode).itemSpacing, 2),
@@ -604,8 +729,8 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
         counterAxisSizing: (node as FrameNode).counterAxisSizingMode as string,
         wrap: "layoutWrap" in node ? (node.layoutWrap as string) : undefined,
         counterAxisSpacing:
-          "counterAxisSpacing" in node
-            ? roundNumber(node.counterAxisSpacing as number, 2)
+          "counterAxisSpacing" in node && typeof node.counterAxisSpacing === "number"
+            ? roundNumber(node.counterAxisSpacing, 2)
             : undefined,
       };
     }
@@ -635,6 +760,24 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
   }
   if ("layoutPositioning" in node && (node.layoutPositioning as string) !== "AUTO") {
     styles.layoutPositioning = node.layoutPositioning as string;
+  }
+  if ("minWidth" in node && typeof node.minWidth === "number") {
+    styles.minWidth = roundNumber(node.minWidth, 2);
+  }
+  if ("maxWidth" in node && typeof node.maxWidth === "number") {
+    styles.maxWidth = roundNumber(node.maxWidth, 2);
+  }
+  if ("minHeight" in node && typeof node.minHeight === "number") {
+    styles.minHeight = roundNumber(node.minHeight, 2);
+  }
+  if ("maxHeight" in node && typeof node.maxHeight === "number") {
+    styles.maxHeight = roundNumber(node.maxHeight, 2);
+  }
+  if ("strokesIncludedInLayout" in node && node.strokesIncludedInLayout === true) {
+    styles.strokesIncludedInLayout = true;
+  }
+  if ("overflowDirection" in node && node.overflowDirection && node.overflowDirection !== "NONE") {
+    styles.overflowDirection = node.overflowDirection as string;
   }
 
   if ("clipsContent" in node) {

@@ -152,6 +152,41 @@ describe("serializePaints", () => {
       },
     ]);
   });
+
+  test("emits non-default blendMode and IMAGE scalingFactor, rotation, and filters", () => {
+    expect(
+      serializePaints([
+        {
+          type: "SOLID",
+          color: { r: 0, g: 0, b: 0 },
+          opacity: 1,
+          blendMode: "MULTIPLY",
+        },
+        {
+          type: "IMAGE",
+          scaleMode: "TILE",
+          imageHash: "img1",
+          scalingFactor: 0.5000000596046448,
+          rotation: 90.00000250447827,
+          blendMode: "OVERLAY",
+          filters: { exposure: 0.2500000149011612, contrast: 0 },
+        },
+      ])
+    ).toEqual([
+      { type: "SOLID", color: "#000000", opacity: 1, blendMode: "MULTIPLY" },
+      {
+        type: "IMAGE",
+        scaleMode: "TILE",
+        imageHash: "img1",
+        imageTransform: undefined,
+        opacity: undefined,
+        scalingFactor: 0.5,
+        rotation: 90,
+        filters: { exposure: 0.25 },
+        blendMode: "OVERLAY",
+      },
+    ]);
+  });
 });
 
 describe("gradientTransformFromAngle", () => {

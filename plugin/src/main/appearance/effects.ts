@@ -57,6 +57,7 @@ type SerializedShadowEffect = {
   radius: number;
   spread?: number;
   blendMode: string;
+  showShadowBehindNode?: boolean;
 };
 
 type SerializedBlurEffect = {
@@ -66,28 +67,44 @@ type SerializedBlurEffect = {
 
 export type SerializedEffect = SerializedShadowEffect | SerializedBlurEffect;
 
-/** Visible shadows and blurs, with colors as hex. */
+const roundNum = (value: number, decimals = 4): number => {
+  if (!Number.isFinite(value)) return value;
+  const rounded = Number(value.toFixed(decimals));
+  return rounded === 0 ? 0 : rounded;
+};
+
+/** Visible shadows and blurs, with colors as hex and float32 noise rounded. */
 export const serializeEffects = (effects: readonly Effect[]): SerializedEffect[] =>
   effects
     .filter((effect) => effect.visible !== false)
     .flatMap((effect): SerializedEffect[] => {
       switch (effect.type) {
         case "DROP_SHADOW":
-        case "INNER_SHADOW":
-          return [
-            {
-              type: effect.type,
-              color: toHex(effect.color),
-              opacity: effect.color.a,
-              offset: effect.offset,
-              radius: effect.radius,
-              spread: effect.spread,
-              blendMode: effect.blendMode,
+        case "INNER_SHADOW": {
+          const serialized: SerializedShadowEffect = {
+            type: effect.type,
+            color: toHex(effect.color),
+            opacity: roundNum(effect.color.a, 4),
+            offset: {
+              x: roundNum(effect.offset.x, 2),
+              y: roundNum(effect.offset.y, 2),
             },
-          ];
+            radius: roundNum(effect.radius, 2),
+            spread: effect.spread !== undefined ? roundNum(effect.spread, 2) : undefined,
+            blendMode: effect.blendMode,
+          };
+          if (
+            effect.type === "DROP_SHADOW" &&
+            "showShadowBehindNode" in effect &&
+            effect.showShadowBehindNode === true
+          ) {
+            serialized.showShadowBehindNode = true;
+          }
+          return [serialized];
+        }
         case "LAYER_BLUR":
         case "BACKGROUND_BLUR":
-          return [{ type: effect.type, radius: effect.radius }];
+          return [{ type: effect.type, radius: roundNum(effect.radius, 2) }];
         default:
           return [];
       }

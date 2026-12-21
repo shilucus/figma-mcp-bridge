@@ -392,6 +392,86 @@ describe("serializeNode", () => {
     expect(children[0].textSegments?.length).toBe(1);
     expect(children[1].textSegments).toBeUndefined();
   });
+
+  test("serializes GRID auto-layout, masks, individual strokeWeights, text metrics, and removes dangling boundVariables.strokes", async () => {
+    const gridFrame = {
+      id: "10:1",
+      name: "GridBox",
+      type: "FRAME",
+      visible: true,
+      layoutMode: "GRID",
+      itemSpacing: 200,
+      gridRowCount: 2,
+      gridColumnCount: 3,
+      gridRowGap: 8.000000953674316,
+      gridColumnGap: 12.5,
+      gridRowSizes: [{ type: "FLEX", value: 1 }],
+      gridColumnSizes: [{ type: "FIXED", value: 100.004 }],
+      isMask: true,
+      maskType: "ALPHA",
+      strokeWeight: Symbol("mixed"),
+      strokeTopWeight: 1,
+      strokeRightWeight: 0,
+      strokeBottomWeight: 2.500000238418579,
+      strokeLeftWeight: 0,
+      minWidth: 120.004,
+      maxWidth: 400,
+      strokesIncludedInLayout: true,
+      overflowDirection: "HORIZONTAL",
+      children: [],
+    };
+    const danglingStrokeNode = {
+      id: "10:2",
+      name: "NoStroke",
+      type: "FRAME",
+      visible: true,
+      strokes: [],
+      strokeWeight: 1,
+      strokeAlign: "INSIDE",
+      boundVariables: {
+        strokes: [{ type: "VARIABLE_ALIAS", id: "VariableID:1:1" }],
+      },
+      children: [],
+    };
+    const richText = {
+      ...title,
+      id: "10:3",
+      fontSize: 14,
+      textCase: "UPPER",
+      textTruncation: "ENDING",
+      maxLines: 2,
+      paragraphSpacing: 6.500000476837158,
+    };
+    installPage([gridFrame, danglingStrokeNode, richText]);
+    const children = (await serializeNode(figma.currentPage, undefined, { compact: true })).children ?? [];
+    expect(children[0].styles).toMatchObject({
+      isMask: true,
+      maskType: "ALPHA",
+      strokeWeight: "mixed",
+      strokeWeights: { top: 1, right: 0, bottom: 2.5, left: 0 },
+      minWidth: 120,
+      maxWidth: 400,
+      strokesIncludedInLayout: true,
+      overflowDirection: "HORIZONTAL",
+      autoLayout: {
+        direction: "GRID",
+        gridRowCount: 2,
+        gridColumnCount: 3,
+        gridRowGap: 8,
+        gridColumnGap: 12.5,
+        gridRowSizes: [{ type: "FLEX", value: 1 }],
+        gridColumnSizes: [{ type: "FIXED", value: 100 }],
+      },
+    });
+    expect(children[1].styles?.strokes).toBeUndefined();
+    expect(children[1].styles?.boundVariables).toBeUndefined();
+    expect(children[2].styles).toMatchObject({
+      textCase: "UPPER",
+      textTruncation: "ENDING",
+      maxLines: 2,
+      paragraphSpacing: 6.5,
+    });
+  });
 });
 
 describe("serializeWithDepth", () => {

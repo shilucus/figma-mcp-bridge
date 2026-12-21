@@ -75,26 +75,34 @@ export const gradientTransformFromAngle = (degrees: number): Transform => {
 /** Present only on hidden paints, which only restore snapshots include. */
 type PaintVisibility = { visible?: false };
 
-type SerializedSolidPaint = PaintVisibility & {
-  type: "SOLID";
-  color: string;
-  opacity?: number;
-};
+type PaintBlend = { blendMode?: string };
 
-type SerializedGradientPaint = PaintVisibility & {
-  type: GradientPaintType;
-  gradientStops: { color: string; opacity: number; position: number }[];
-  gradientTransform: Transform;
-  opacity?: number;
-};
+type SerializedSolidPaint = PaintVisibility &
+  PaintBlend & {
+    type: "SOLID";
+    color: string;
+    opacity?: number;
+  };
 
-type SerializedImagePaint = PaintVisibility & {
-  type: "IMAGE";
-  scaleMode: string;
-  imageHash?: string | null;
-  imageTransform?: Transform;
-  opacity?: number;
-};
+type SerializedGradientPaint = PaintVisibility &
+  PaintBlend & {
+    type: GradientPaintType;
+    gradientStops: { color: string; opacity: number; position: number }[];
+    gradientTransform: Transform;
+    opacity?: number;
+  };
+
+type SerializedImagePaint = PaintVisibility &
+  PaintBlend & {
+    type: "IMAGE";
+    scaleMode: string;
+    imageHash?: string | null;
+    imageTransform?: Transform;
+    opacity?: number;
+    scalingFactor?: number;
+    rotation?: number;
+    filters?: Record<string, number>;
+  };
 
 export type SerializedPaint = SerializedSolidPaint | SerializedGradientPaint | SerializedImagePaint;
 
@@ -121,6 +129,20 @@ const serializeGradientStops = (
     position: roundNum(stop.position, 4),
   }));
 
+const serializeImageFilters = (filters: unknown): Record<string, number> | undefined => {
+  if (!filters || typeof filters !== "object") return undefined;
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(filters)) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      const rounded = roundNum(value, 4);
+      if (rounded !== 0) {
+        out[key] = rounded;
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
 /**
  * Visible solid, gradient and image paints, with colors as hex. `includeHidden` keeps hidden
  * paints too, marked `visible: false`, for snapshots that must restore every paint.
@@ -136,6 +158,8 @@ export const serializePaints = (
     .filter((paint) => includeHidden || paint.visible !== false)
     .flatMap((paint): SerializedPaint[] => {
       const visibility: PaintVisibility = paint.visible === false ? { visible: false } : {};
+      const blend: PaintBlend =
+        paint.blendMode && paint.blendMode !== "NORMAL" ? { blendMode: paint.blendMode } : {};
       const opacity = typeof paint.opacity === "number" ? roundNum(paint.opacity, 4) : undefined;
       switch (paint.type) {
         case "SOLID":
@@ -144,6 +168,7 @@ export const serializePaints = (
               type: "SOLID",
               color: toHex(paint.color),
               opacity,
+              ...blend,
               ...visibility,
             },
           ];
@@ -157,10 +182,16 @@ export const serializePaints = (
               gradientStops: serializeGradientStops(paint.gradientStops),
               gradientTransform: roundTransform(paint.gradientTransform)!,
               opacity,
+              ...blend,
               ...visibility,
             },
           ];
-        case "IMAGE":
+        case "IMAGE": {
+          const filters = serializeImageFilters(paint.filters);
+          const rotation =
+            typeof paint.rotation === "number" && Math.abs(paint.rotation) >= 0.01
+              ? roundNum(paint.rotation, 2)
+              : undefined;
           return [
             {
               type: "IMAGE",
@@ -168,9 +199,16 @@ export const serializePaints = (
               imageHash: paint.imageHash,
               imageTransform: roundTransform(paint.imageTransform),
               opacity,
+              ...(typeof paint.scalingFactor === "number"
+                ? { scalingFactor: roundNum(paint.scalingFactor, 4) }
+                : {}),
+              ...(rotation !== undefined ? { rotation } : {}),
+              ...(filters ? { filters } : {}),
+              ...blend,
               ...visibility,
             },
           ];
+        }
         default:
           return [];
       }
