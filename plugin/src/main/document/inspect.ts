@@ -93,7 +93,7 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
   const compact = params.compact ?? true;
   const useDedupeComponents = params.dedupeComponents === true;
   const useDedupeStyles = params.dedupeStyles === true;
-  const componentDepth = params.componentDepth ?? Math.min(depth, 2);
+  const componentDepth = params.componentDepth ?? Math.min(depth, 1);
   const options: SerializeOptions = { includeHidden, compact };
 
   const targetNodeId = nodeIds?.[0];

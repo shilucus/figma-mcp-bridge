@@ -23,8 +23,19 @@ export type DeduplicatedStylesResult = {
 
 const isMixedValue = (value: unknown): value is symbol => typeof value === "symbol";
 
+const DEDUPED_STYLE_FIELDS = ["fills", "strokes", "autoLayout", "padding", "constraints"] as const;
+type DedupedStyleField = (typeof DEDUPED_STYLE_FIELDS)[number];
+
+const isDedupableValue = (field: DedupedStyleField, value: unknown): boolean => {
+  if (field === "fills" || field === "strokes") {
+    return Array.isArray(value) && value.length > 0;
+  }
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+};
+
 /**
- * Extracts repeated `styles.fills` and `styles.strokes` paint arrays into a shared
+ * Extracts repeated `styles.fills`, `styles.strokes`, `styles.autoLayout`,
+ * `styles.padding`, and `styles.constraints` values into a shared
  * `globalVars.styles` lookup table keyed by short ids (`s1`, `s2`, ...) across
  * both context nodes and `componentDefs`.
  */
@@ -33,17 +44,20 @@ export const deduplicateStyles = (
   componentDefs?: Record<string, SerializedNode>
 ): DeduplicatedStylesResult => {
   const counts = new Map<string, number>();
+  const rawJsonByKey = new Map<string, string>();
 
   const countWalk = (node: SerializedNode) => {
-    const styles = node.styles;
+    const styles = node.styles as Record<string, unknown> | undefined;
     if (styles) {
-      if (Array.isArray(styles.fills) && styles.fills.length > 0) {
-        const key = JSON.stringify(styles.fills);
+      for (const field of DEDUPED_STYLE_FIELDS) {
+        const value = styles[field];
+        if (!isDedupableValue(field, value)) continue;
+        const rawJson = JSON.stringify(value);
+        const key = `${field}:${rawJson}`;
         counts.set(key, (counts.get(key) ?? 0) + 1);
-      }
-      if (Array.isArray(styles.strokes) && styles.strokes.length > 0) {
-        const key = JSON.stringify(styles.strokes);
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (!rawJsonByKey.has(key)) {
+          rawJsonByKey.set(key, rawJson);
+        }
       }
     }
     if (Array.isArray(node.children)) {
@@ -63,7 +77,7 @@ export const deduplicateStyles = (
     if (count > 1) {
       const ref = `s${++nextId}`;
       keyToRef.set(key, ref);
-      refs[ref] = JSON.parse(key);
+      refs[ref] = JSON.parse(rawJsonByKey.get(key)!);
     }
   }
 
@@ -76,20 +90,16 @@ export const deduplicateStyles = (
 
   const replaceWalk = (node: SerializedNode): SerializedNode => {
     let updatedStyles = node.styles;
-    if (updatedStyles) {
+    const stylesRecord = updatedStyles as Record<string, unknown> | undefined;
+    if (stylesRecord) {
       let changed = false;
-      const clone: Record<string, unknown> = { ...updatedStyles };
-      if (Array.isArray(updatedStyles.fills) && updatedStyles.fills.length > 0) {
-        const ref = keyToRef.get(JSON.stringify(updatedStyles.fills));
+      const clone: Record<string, unknown> = { ...stylesRecord };
+      for (const field of DEDUPED_STYLE_FIELDS) {
+        const value = stylesRecord[field];
+        if (!isDedupableValue(field, value)) continue;
+        const ref = keyToRef.get(`${field}:${JSON.stringify(value)}`);
         if (ref) {
-          clone.fills = ref;
-          changed = true;
-        }
-      }
-      if (Array.isArray(updatedStyles.strokes) && updatedStyles.strokes.length > 0) {
-        const ref = keyToRef.get(JSON.stringify(updatedStyles.strokes));
-        if (ref) {
-          clone.strokes = ref;
+          clone[field] = ref;
           changed = true;
         }
       }
@@ -278,7 +288,7 @@ export const dedupeDesignContextComponents = async (
   maxDepth: number,
   context: SerializeContext,
   options: SerializeOptions = {},
-  componentDepth = Math.min(maxDepth, 2)
+  componentDepth = Math.min(maxDepth, 1)
 ): Promise<{
   nodes: SerializedNode[];
   componentDefs: Record<string, SerializedNode>;

@@ -2003,7 +2003,7 @@ export const toolInputSchemas = {
       .int()
       .min(0)
       .optional()
-      .describe("Maximum traversal depth inside deduplicated componentDefs (default min(depth, 2))."),
+      .describe("Maximum traversal depth inside deduplicated componentDefs (default min(depth, 1))."),
     includeHidden: z
       .boolean()
       .optional()

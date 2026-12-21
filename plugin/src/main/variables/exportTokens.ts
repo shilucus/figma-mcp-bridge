@@ -26,6 +26,32 @@ const PX_SCOPES = new Set<string>([
   "PARAGRAPH_INDENT",
 ]);
 
+const FONT_WEIGHT_BY_STYLE_NAME: Readonly<Record<string, number>> = {
+  thin: 100,
+  hairline: 100,
+  extralight: 200,
+  ultralight: 200,
+  light: 300,
+  demilight: 300,
+  regular: 400,
+  normal: 400,
+  book: 400,
+  roman: 400,
+  medium: 500,
+  semibold: 600,
+  demibold: 600,
+  bold: 700,
+  extrabold: 800,
+  ultrabold: 800,
+  black: 900,
+  heavy: 900,
+};
+
+const resolveCssFontWeight = (raw: string): number | null => {
+  const normalized = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  return FONT_WEIGHT_BY_STYLE_NAME[normalized] ?? null;
+};
+
 const roundFloat = (value: number, decimals = 4): number => {
   if (!Number.isFinite(value)) return value;
   const rounded = Number(value.toFixed(decimals));
@@ -100,6 +126,10 @@ const formatCssValue = (
     return needsPx ? `${cleaned}px` : String(cleaned);
   }
   if (typeof value === "string") {
+    if (scopes?.includes("FONT_STYLE")) {
+      const weight = resolveCssFontWeight(value);
+      if (weight !== null) return String(weight);
+    }
     if (scopes?.includes("FONT_FAMILY") && /\s/.test(value)) {
       return `"${value.replace(/"/g, '\\"')}"`;
     }
