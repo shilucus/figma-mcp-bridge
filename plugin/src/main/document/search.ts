@@ -113,6 +113,24 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
   };
 };
 
+const CONTAINER_STOP_TYPES = new Set<string>(["DOCUMENT", "PAGE", "SECTION"]);
+
+const buildScreenAndPath = (
+  node: SceneNode | PageNode
+): { screen: { id: string; name: string; type: string } | null; path: string[] } => {
+  const chain: Array<SceneNode | PageNode> = [];
+  for (let current: BaseNode | null = node; current; current = current.parent) {
+    if (CONTAINER_STOP_TYPES.has(current.type)) break;
+    chain.push(current as SceneNode);
+  }
+  chain.reverse();
+  const top = chain[0];
+  return {
+    screen: top ? { id: top.id, name: top.name, type: top.type } : null,
+    path: chain.map((item) => item.name),
+  };
+};
+
 /** Reads Dev Mode / designer annotations under a node or the current page. */
 export const getAnnotations = async ({ nodeIds }: OperationInput<"get_annotations">) => {
   const scopeId = nodeIds[0];
@@ -124,14 +142,23 @@ export const getAnnotations = async ({ nodeIds }: OperationInput<"get_annotation
   const annotatedNodes: Array<{
     nodeId: string;
     name: string;
+    screen: { id: string; name: string; type: string } | null;
+    path: string[];
+    visible: boolean;
+    bounds?: { x: number; y: number; width: number; height: number };
     annotations: readonly Annotation[];
   }> = [];
 
   const walk = (node: SceneNode | PageNode) => {
     if ("annotations" in node && Array.isArray(node.annotations) && node.annotations.length > 0) {
+      const { screen, path } = buildScreenAndPath(node);
       annotatedNodes.push({
         nodeId: node.id,
         name: node.name,
+        screen,
+        path,
+        visible: "visible" in node ? node.visible : true,
+        bounds: readBounds(node),
         annotations: node.annotations,
       });
     }

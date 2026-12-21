@@ -1,6 +1,7 @@
 import { serializeEffects } from "../appearance/effects";
 import { serializePaints } from "../appearance/paints";
 import {
+  readNodeAnnotations,
   roundNumber,
   safeReadComponentProperties,
   serializeNodeStyles,
@@ -145,6 +146,7 @@ export type InstanceOverride = {
   fills?: unknown;
   strokes?: unknown;
   effects?: unknown;
+  annotations?: readonly Annotation[];
   mainComponentId?: string | null;
 };
 
@@ -195,6 +197,10 @@ const extractInstanceOverrides = async (
     }
 
     const delta: Partial<InstanceOverride> = {};
+    const instAnnotations = readNodeAnnotations(instChild);
+    if (instAnnotations) {
+      delta.annotations = instAnnotations;
+    }
     if ("visible" in instChild && "visible" in compChild && instChild.visible !== compChild.visible) {
       delta.visible = instChild.visible;
     }
@@ -309,11 +315,13 @@ export const dedupeDesignContextComponents = async (
         );
       }
       const styles = await serializeNodeStyles(node, context, options);
+      const annotations = readNodeAnnotations(node);
       const compact: CompactInstanceNode = {
         id: node.id,
         name: node.name,
         type: node.type,
         bounds: readBounds(node),
+        ...(annotations ? { annotations } : {}),
         ...(Object.keys(styles).length > 0 ? { styles } : {}),
         ...(mainComponent ? { mainComponentId: mainComponent.id } : {}),
         ...safeReadComponentProperties(node),

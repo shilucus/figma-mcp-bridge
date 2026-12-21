@@ -176,15 +176,15 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_document",
-    "Get the current Figma/FigJam page document tree. When multiple files are connected, specify fileKey.",
+    "Get a Figma/FigJam page document tree (defaults to depth: 2, compact: true). Supports optional cross-page read-only pageId. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_document.shape,
-    async ({ includeHidden, fileKey }): Promise<ToolResult> => {
-      if (includeHidden === undefined) {
-        return renderResponse(() => node.send("get_document", undefined, fileKey));
-      }
-      return renderResponse(() =>
-        node.sendWithParams("get_document", undefined, { includeHidden }, fileKey)
-      );
+    async ({ pageId, depth, compact, includeHidden, fileKey }): Promise<ToolResult> => {
+      const params: PluginParamsMap["get_document"] = {};
+      if (pageId !== undefined) params.pageId = pageId;
+      if (depth !== undefined) params.depth = depth;
+      if (compact !== undefined) params.compact = compact;
+      if (includeHidden !== undefined) params.includeHidden = includeHidden;
+      return renderResponse(() => node.sendWithParams("get_document", undefined, params, fileKey));
     }
   );
 
@@ -267,7 +267,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_design_context",
-    "Get the design context for a target nodeId (supports cross-page read-only lookup), the current selection, or the current page. Defaults to compact style serialization (compact: true). Supports depth, componentDepth, includeHidden, dedupeStyles (globalVars shared across context and componentDefs), and dedupeComponents (compact instances with styles & overrides + bounded componentDefs). Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
+    "Get the design context for a target nodeId (supports cross-page read-only lookup), the current selection, or the current page. Defaults to compact style serialization (compact: true) and auto-emits textSegments for mixed-style TEXT nodes (includeTextSegments: 'auto'). Non-empty annotations are preserved on nodes and instance overrides. Supports depth, componentDepth, includeHidden, dedupeStyles (globalVars shared across context and componentDefs), and dedupeComponents (compact instances with styles & overrides + bounded componentDefs). Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_design_context.shape,
     async ({
       nodeId,
@@ -275,6 +275,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
       componentDepth,
       includeHidden,
       compact,
+      includeTextSegments,
       dedupeStyles,
       dedupeComponents,
       fileKey,
@@ -284,6 +285,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
       if (componentDepth !== undefined && componentDepth >= 0) params.componentDepth = componentDepth;
       if (includeHidden !== undefined) params.includeHidden = includeHidden;
       if (compact !== undefined) params.compact = compact;
+      if (includeTextSegments !== undefined) params.includeTextSegments = includeTextSegments;
       if (dedupeStyles !== undefined) params.dedupeStyles = dedupeStyles;
       if (dedupeComponents !== undefined) params.dedupeComponents = dedupeComponents;
       return renderResponse(() =>
@@ -309,7 +311,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_local_components",
-    "List local COMPONENT and COMPONENT_SET definitions across all pages or one specified pageId (dynamic-page safe). Supports optional name substring query and limit.",
+    "List local COMPONENT and COMPONENT_SET definitions across all pages or one specified pageId (dynamic-page safe). On large multi-page files, pass pageId to avoid loading unrelated pages. Supports optional query, limit (with early page stop when reached), and includeComponentSets.",
     toolInputSchemas.get_local_components.shape,
     async ({ fileKey, ...params }): Promise<ToolResult> =>
       renderResponse(() =>
@@ -342,7 +344,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_annotations",
-    "Read Dev Mode / designer annotations under a node or the current page.",
+    "Read Dev Mode / designer annotations under a node or the current page, including owning screen, layer path, visibility, and rounded bounds.",
     toolInputSchemas.get_annotations.shape,
     async ({ nodeId, fileKey }): Promise<ToolResult> =>
       renderResponse(() =>
@@ -408,7 +410,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_screenshot",
-    "Export a screenshot of the selected nodes or specific nodes by nodeId or nodeIds. Returns base64-encoded image data; width/height are the node's size, not the image's. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
+    "Export a screenshot of the selected nodes or specific nodes by nodeId or nodeIds. Returns base64-encoded image data (and decoded UTF-8 svg text when format is 'SVG'); width/height are the node's size, not the image's. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_screenshot.shape,
     async ({ nodeId, nodeIds, format, scale, clip, fileKey }): Promise<ToolResult> => {
       const params: PluginParamsMap["get_screenshot"] = {};

@@ -22,10 +22,25 @@ const findOwningPage = (node: BaseNode): { id: string; name: string } | undefine
   return undefined;
 };
 
-export const getDocument = ({ params }: OperationInput<"get_document">) =>
-  serializeNode(figma.currentPage, createSerializeContext(), {
+export const getDocument = async ({ params }: OperationInput<"get_document">) => {
+  let targetPage: PageNode = figma.currentPage;
+  if (params.pageId !== undefined) {
+    const found = await figma.getNodeByIdAsync(params.pageId);
+    if (!found) {
+      throw new Error(`Page not found: ${params.pageId}`);
+    }
+    if (found.type !== "PAGE") {
+      throw new Error(`Node ${params.pageId} is a ${found.type}, not a PAGE`);
+    }
+    targetPage = found;
+  }
+  const depth = params.depth !== undefined ? Math.max(0, Math.floor(params.depth)) : 2;
+  const compact = params.compact ?? true;
+  return serializeWithDepth(targetPage, depth, createSerializeContext(), {
     includeHidden: params.includeHidden === true,
+    compact,
   });
+};
 
 export const getNode = async ({ nodeIds, params }: OperationInput<"get_node">) => {
   if (!nodeIds || nodeIds.length === 0) {
@@ -91,10 +106,11 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
   const depth = params.depth ?? 2;
   const includeHidden = params.includeHidden === true;
   const compact = params.compact ?? true;
+  const includeTextSegments = params.includeTextSegments ?? "auto";
   const useDedupeComponents = params.dedupeComponents === true;
   const useDedupeStyles = params.dedupeStyles === true;
   const componentDepth = params.componentDepth ?? Math.min(depth, 1);
-  const options: SerializeOptions = { includeHidden, compact };
+  const options: SerializeOptions = { includeHidden, compact, includeTextSegments };
 
   const targetNodeId = nodeIds?.[0];
   let rootNodes: readonly (SceneNode | PageNode)[];

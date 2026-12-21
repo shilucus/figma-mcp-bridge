@@ -46,6 +46,7 @@ const collectComponentNodes = (page: PageNode): Array<ComponentNode | ComponentS
 export const getLocalComponents = async ({ params }: OperationInput<"get_local_components">) => {
   const query = params.query ? params.query.toLowerCase() : "";
   const limit = params.limit ?? DEFAULT_LIMIT;
+  const includeComponentSets = params.includeComponentSets !== false;
 
   let pages: PageNode[];
   if (params.pageId !== undefined) {
@@ -64,28 +65,40 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
   const components: ComponentSummary[] = [];
   const componentSets: ComponentSetSummary[] = [];
   let truncated = false;
+  let pagesScanned = 0;
 
   for (const page of pages) {
+    // Stop before calling loadAsync() on remaining pages once the component limit is reached.
+    if (components.length >= limit) {
+      truncated = true;
+      break;
+    }
     if (typeof page.loadAsync === "function") {
       await page.loadAsync();
     }
+    pagesScanned++;
     const matches = collectComponentNodes(page);
     for (const node of matches) {
       if (query && !node.name.toLowerCase().includes(query)) {
         continue;
       }
       if (node.type === "COMPONENT_SET") {
-        componentSets.push({
-          id: node.id,
-          name: node.name,
-          key: "key" in node ? node.key : null,
-          pageId: page.id,
-          pageName: page.name,
-        });
+        if (includeComponentSets) {
+          componentSets.push({
+            id: node.id,
+            name: node.name,
+            key: "key" in node ? node.key : null,
+            pageId: page.id,
+            pageName: page.name,
+          });
+        }
         continue;
       }
       if (components.length >= limit) {
         truncated = true;
+        if (!includeComponentSets) {
+          break;
+        }
         continue;
       }
       const parentIsSet = node.parent?.type === "COMPONENT_SET";
@@ -106,6 +119,8 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
   return {
     count: components.length,
     truncated,
+    pagesScanned,
+    totalPages: pages.length,
     componentSets,
     components,
   };

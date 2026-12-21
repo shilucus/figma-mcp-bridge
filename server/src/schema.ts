@@ -1906,6 +1906,25 @@ export const reorderNodesInput = reorderNodesShape.refine(
 
 export const toolInputSchemas = {
   get_document: z.object({
+    pageId: createFigmaNodeIdSchema()
+      .optional()
+      .describe(
+        "Optional PAGE node ID to inspect read-only without switching pages; defaults to the current page."
+      ),
+    depth: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        "Maximum traversal depth below the page (default 2). Pass a higher number or 100 for deeper trees."
+      ),
+    compact: z
+      .boolean()
+      .optional()
+      .describe(
+        "When true, strip unchanged default style fields to reduce payload size (default true)."
+      ),
     includeHidden: z
       .boolean()
       .optional()
@@ -2012,6 +2031,12 @@ export const toolInputSchemas = {
       .boolean()
       .optional()
       .describe("When true, strip unchanged default style fields to reduce tokens (default true)."),
+    includeTextSegments: z
+      .union([z.boolean(), z.literal("auto")])
+      .optional()
+      .describe(
+        "Include styled text segments on TEXT nodes: true (all TEXT nodes), 'auto' (default: only when a TEXT node has mixed font/size/weight/fill/spacing styles), or false."
+      ),
     dedupeStyles: z
       .boolean()
       .optional()
@@ -2060,7 +2085,9 @@ export const toolInputSchemas = {
   get_local_components: z.object({
     pageId: createFigmaNodeIdSchema()
       .optional()
-      .describe("Optional PAGE node ID to restrict scanning; defaults to all pages."),
+      .describe(
+        "Optional PAGE node ID to restrict scanning; recommended on large multi-page files to avoid loading all pages. Defaults to all pages."
+      ),
     query: z
       .string()
       .optional()
@@ -2072,6 +2099,10 @@ export const toolInputSchemas = {
       .max(1000)
       .optional()
       .describe("Maximum number of COMPONENT entries to return (default 200)."),
+    includeComponentSets: z
+      .boolean()
+      .optional()
+      .describe("Include COMPONENT_SET summaries in the response (default true)."),
     fileKey: fileKeyField,
   }),
 

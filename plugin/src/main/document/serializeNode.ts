@@ -106,6 +106,7 @@ export type SerializedNode = {
   bounds?: SerializedBounds;
   characters?: string;
   textSegments?: SerializedTextSegment[];
+  annotations?: readonly Annotation[];
   styles?: SerializedStyles;
   description?: string;
   componentPropertyDefinitions?: Record<string, SerializedPropertyDefinition>;
@@ -355,6 +356,14 @@ const serializeComponentData = async (node: SerializableNode): Promise<Partial<S
   }
 };
 
+/** Reads non-empty Dev Mode / designer annotations without adding overhead to unannotated nodes. */
+export const readNodeAnnotations = (node: SerializableNode): readonly Annotation[] | undefined => {
+  if ("annotations" in node && Array.isArray(node.annotations) && node.annotations.length > 0) {
+    return node.annotations;
+  }
+  return undefined;
+};
+
 const isMixed = (value: unknown): value is symbol => typeof value === "symbol";
 
 const serializeLineHeight = (lineHeight: LineHeight | symbol) => {
@@ -484,7 +493,18 @@ const serializeText = (node: TextNode, base: SerializedNode, options: SerializeO
     textAlignVertical: isMixed(node.textAlignVertical) ? "mixed" : node.textAlignVertical,
     textAutoResize: node.textAutoResize,
   } as SerializedStyles;
-  const textSegments = options.includeTextSegments ? serializeTextSegments(node) : undefined;
+  const hasMixedStyle =
+    isMixed(node.fontName) ||
+    isMixed(node.fontSize) ||
+    isMixed(node.fontWeight) ||
+    isMixed(node.fills) ||
+    isMixed(node.lineHeight) ||
+    isMixed(node.letterSpacing) ||
+    isMixed(node.textDecoration);
+  const shouldEmitSegments =
+    options.includeTextSegments === true ||
+    (options.includeTextSegments === "auto" && hasMixedStyle);
+  const textSegments = shouldEmitSegments ? serializeTextSegments(node) : undefined;
   const finalStyles = options.compact ? compactStyles(mergedStyles) : mergedStyles;
   const result: SerializedNode = {
     ...base,
@@ -525,7 +545,9 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
     styles.strokeStyleId = isMixed(node.strokeStyleId) ? "mixed" : node.strokeStyleId;
   }
   if ("strokeWeight" in node) {
-    styles.strokeWeight = isMixed(node.strokeWeight) ? "mixed" : (node.strokeWeight as number);
+    styles.strokeWeight = isMixed(node.strokeWeight)
+      ? "mixed"
+      : roundNumber(node.strokeWeight as number, 2);
   }
   if ("strokeAlign" in node) {
     styles.strokeAlign = node.strokeAlign as string;
@@ -545,13 +567,15 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
   }
 
   if ("cornerRadius" in node) {
-    styles.cornerRadius = isMixed(node.cornerRadius) ? "mixed" : (node.cornerRadius as number);
+    styles.cornerRadius = isMixed(node.cornerRadius)
+      ? "mixed"
+      : roundNumber(node.cornerRadius as number, 2);
   }
   if ("topLeftRadius" in node) {
-    const tl = node.topLeftRadius as number;
-    const tr = node.topRightRadius as number;
-    const br = node.bottomRightRadius as number;
-    const bl = node.bottomLeftRadius as number;
+    const tl = roundNumber(node.topLeftRadius as number, 2);
+    const tr = roundNumber(node.topRightRadius as number, 2);
+    const br = roundNumber(node.bottomRightRadius as number, 2);
+    const bl = roundNumber(node.bottomLeftRadius as number, 2);
     if (tl !== tr || tr !== br || br !== bl) {
       styles.cornerRadii = {
         topLeft: tl,
@@ -562,7 +586,7 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
     }
   }
   if ("cornerSmoothing" in node) {
-    const smoothing = node.cornerSmoothing as number;
+    const smoothing = roundNumber(node.cornerSmoothing as number, 4);
     if (smoothing > 0) {
       styles.cornerSmoothing = smoothing;
     }
@@ -573,23 +597,25 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
     if (mode !== "NONE") {
       styles.autoLayout = {
         direction: mode as "HORIZONTAL" | "VERTICAL",
-        gap: (node as FrameNode).itemSpacing,
+        gap: roundNumber((node as FrameNode).itemSpacing, 2),
         primaryAxisAlign: (node as FrameNode).primaryAxisAlignItems as string,
         counterAxisAlign: (node as FrameNode).counterAxisAlignItems as string,
         primaryAxisSizing: (node as FrameNode).primaryAxisSizingMode as string,
         counterAxisSizing: (node as FrameNode).counterAxisSizingMode as string,
         wrap: "layoutWrap" in node ? (node.layoutWrap as string) : undefined,
         counterAxisSpacing:
-          "counterAxisSpacing" in node ? (node.counterAxisSpacing as number) : undefined,
+          "counterAxisSpacing" in node
+            ? roundNumber(node.counterAxisSpacing as number, 2)
+            : undefined,
       };
     }
   }
 
   if ("paddingLeft" in node) {
-    const top = node.paddingTop as number;
-    const right = node.paddingRight as number;
-    const bottom = node.paddingBottom as number;
-    const left = node.paddingLeft as number;
+    const top = roundNumber(node.paddingTop as number, 2);
+    const right = roundNumber(node.paddingRight as number, 2);
+    const bottom = roundNumber(node.paddingBottom as number, 2);
+    const left = roundNumber(node.paddingLeft as number, 2);
     if (top > 0 || right > 0 || bottom > 0 || left > 0) {
       styles.padding = { top, right, bottom, left };
     }
@@ -615,8 +641,8 @@ const serializeStyles = (node: SerializableNode): SerializedStyles => {
     styles.clipsContent = node.clipsContent as boolean;
   }
   if ("rotation" in node) {
-    const rotation = node.rotation as number;
-    if (rotation !== 0) {
+    const rotation = roundNumber(node.rotation as number, 2);
+    if (Math.abs(rotation) >= 0.01) {
       styles.rotation = rotation;
     }
   }
@@ -640,8 +666,8 @@ export type SerializeOptions = {
   includeHidden?: boolean;
   /** Strip unchanged default style fields to reduce payload size (default false). */
   compact?: boolean;
-  /** Include styled text segments on TEXT nodes when available (default false). */
-  includeTextSegments?: boolean;
+  /** Include styled text segments on TEXT nodes when available (default false; 'auto' emits only for mixed styles). */
+  includeTextSegments?: boolean | "auto";
 };
 
 /** Computes combined node styles (including resolved style names & bindings), reused by dedupe. */
@@ -664,11 +690,13 @@ const serializeTree = async (
   options: SerializeOptions = {}
 ): Promise<SerializedNode> => {
   const styles = await serializeNodeStyles(node, context, options);
+  const annotations = readNodeAnnotations(node);
   const base: SerializedNode = {
     id: node.id,
     name: node.name,
     type: node.type,
     bounds: getBounds(node),
+    ...(annotations ? { annotations } : {}),
     ...(await serializeComponentData(node)),
   };
   if (!options.compact || Object.keys(styles).length > 0) {

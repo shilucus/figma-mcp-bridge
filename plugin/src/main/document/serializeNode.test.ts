@@ -329,6 +329,69 @@ describe("serializeNode", () => {
     });
     expect(serialized?.variantProperties).toBeUndefined();
   });
+
+  test("emits non-empty annotations, rounds float32 noise, and suppresses sub-0.01 rotation", async () => {
+    const annotated = {
+      id: "8:1",
+      name: "StickyBar",
+      type: "FRAME",
+      visible: true,
+      strokeWeight: 1.5000001192092896,
+      cornerRadius: 2.6666667461395264,
+      rotation: 7.0167217375642474e-15,
+      annotations: [{ label: "吸顶", labelMarkdown: "吸顶", categoryId: "1:0" }],
+      children: [],
+    };
+    const rotated = {
+      id: "8:2",
+      name: "Arrow",
+      type: "VECTOR",
+      visible: true,
+      rotation: -90.00000250447827,
+    };
+    installPage([annotated, rotated]);
+    const children = (await serializeNode(figma.currentPage)).children ?? [];
+    expect(children[0].annotations).toEqual([
+      { label: "吸顶", labelMarkdown: "吸顶", categoryId: "1:0" },
+    ]);
+    expect(children[0].styles?.strokeWeight).toBe(1.5);
+    expect(children[0].styles?.cornerRadius).toBe(2.67);
+    expect(children[0].styles?.rotation).toBeUndefined();
+    expect(children[1].styles?.rotation).toBe(-90);
+  });
+
+  test("auto-emits textSegments only for mixed-style text nodes", async () => {
+    const mixedNode = {
+      ...title,
+      id: "9:1",
+      fontName: Symbol("mixed"),
+      getStyledTextSegments: () => [
+        {
+          start: 0,
+          end: 5,
+          characters: "Hello",
+          fontName: { family: "Inter", style: "Bold" },
+          fontSize: 14,
+          fontWeight: 700,
+          textDecoration: "NONE",
+          fills: [],
+          lineHeight: { unit: "AUTO" },
+          letterSpacing: { value: 0, unit: "PIXELS" },
+        },
+      ],
+    };
+    const plainNode = {
+      ...title,
+      id: "9:2",
+      fontSize: 14,
+      getStyledTextSegments: () => [],
+    };
+    installPage([mixedNode, plainNode]);
+    const children = (await serializeNode(figma.currentPage, undefined, { includeTextSegments: "auto" }))
+      .children ?? [];
+    expect(children[0].textSegments?.length).toBe(1);
+    expect(children[1].textSegments).toBeUndefined();
+  });
 });
 
 describe("serializeWithDepth", () => {
