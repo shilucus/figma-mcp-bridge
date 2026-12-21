@@ -1,3 +1,5 @@
+import { serializePaints } from "../appearance/paints";
+import { roundNumber } from "../document/serializeNode";
 import { isFigJam } from "../figma/editor";
 
 type LocalStyles = {
@@ -33,15 +35,35 @@ export const describePaintStyle = (style: PaintStyle) => ({
   paints: style.paints,
 });
 
+/**
+ * Read-only paint style summary for `get_styles`: emits hex colors and rounded
+ * opacity/transforms via `serializePaints`, while preserving `describePaintStyle`
+ * unchanged for write handlers (`createStyles.ts`).
+ */
+const describePaintStyleSummary = (style: PaintStyle) => ({
+  ...describeBase(style),
+  paints: serializePaints(style.paints),
+});
+
+const roundLineHeight = (lineHeight: LineHeight): LineHeight =>
+  "value" in lineHeight
+    ? { ...lineHeight, value: roundNumber(lineHeight.value, 4) }
+    : lineHeight;
+
+const roundLetterSpacing = (letterSpacing: LetterSpacing): LetterSpacing => ({
+  ...letterSpacing,
+  value: roundNumber(letterSpacing.value, 4),
+});
+
 export const describeTextStyle = async (style: TextStyle) => ({
   ...describeBase(style),
-  fontSize: style.fontSize,
+  fontSize: roundNumber(style.fontSize, 4),
   fontName: style.fontName,
   textDecoration: style.textDecoration,
   textCase: style.textCase,
-  lineHeight: style.lineHeight,
-  letterSpacing: style.letterSpacing,
-  paragraphSpacing: style.paragraphSpacing,
+  lineHeight: roundLineHeight(style.lineHeight),
+  letterSpacing: roundLetterSpacing(style.letterSpacing),
+  paragraphSpacing: roundNumber(style.paragraphSpacing, 4),
   ...(await describeTextBindings(style)),
 });
 
@@ -56,7 +78,7 @@ export const describeGridStyle = (style: GridStyle) => ({
 });
 
 const describeStyles = async ({ paints, text, effects, grids }: LocalStyles) => ({
-  paints: paints.map(describePaintStyle),
+  paints: paints.map(describePaintStyleSummary),
   text: await Promise.all(text.map(describeTextStyle)),
   effects: effects.map(describeEffectStyle),
   grids: grids.map(describeGridStyle),
