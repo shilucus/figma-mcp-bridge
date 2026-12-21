@@ -1,15 +1,39 @@
 import type { OperationInput } from "../registry";
+import { roundNumber } from "./serializeNode";
 
 const DEFAULT_SEARCH_LIMIT = 50;
+const MAX_CHARACTERS_SNIPPET = 200;
 
 const readBounds = (node: SceneNode | PageNode) => {
   if ("x" in node && "y" in node && "width" in node && "height" in node) {
-    return { x: node.x, y: node.y, width: node.width, height: node.height };
+    return {
+      x: roundNumber(node.x, 2),
+      y: roundNumber(node.y, 2),
+      width: roundNumber(node.width, 2),
+      height: roundNumber(node.height, 2),
+    };
   }
   return undefined;
 };
 
-/** Searches a page or subtree by case-insensitive name substring and/or node types. */
+const readTextContent = (node: SceneNode | PageNode): string | undefined => {
+  if (node.type === "TEXT") {
+    return node.characters;
+  }
+  if ((node.type === "STICKY" || node.type === "SHAPE_WITH_TEXT") && "text" in node) {
+    try {
+      return node.text.characters;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+};
+
+const truncateText = (text: string): string =>
+  text.length > MAX_CHARACTERS_SNIPPET ? `${text.slice(0, MAX_CHARACTERS_SNIPPET)}…` : text;
+
+/** Searches a page or subtree by case-insensitive name/text substring and/or node types. */
 export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_nodes">) => {
   const scopeId = nodeIds[0];
   const root = scopeId ? await figma.getNodeByIdAsync(scopeId) : figma.currentPage;
@@ -20,6 +44,7 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
   const query = params.query ? params.query.toLowerCase() : "";
   const typeFilter = params.types && params.types.length > 0 ? new Set(params.types) : null;
   const includeHidden = params.includeHidden === true;
+  const matchText = params.matchText !== false;
   const limit = params.limit ?? DEFAULT_SEARCH_LIMIT;
 
   const matches: Array<{
@@ -28,6 +53,9 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
     type: string;
     visible: boolean;
     bounds?: { x: number; y: number; width: number; height: number };
+    characters?: string;
+    fontSize?: number;
+    fontFamily?: string;
   }> = [];
   let truncated = false;
 
@@ -37,20 +65,35 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
     }
 
     if (node !== root) {
+      const textContent = readTextContent(node);
       const nameMatches = !query || node.name.toLowerCase().includes(query);
+      const textMatches =
+        matchText && textContent !== undefined && textContent.toLowerCase().includes(query);
       const typeMatches = !typeFilter || typeFilter.has(node.type);
-      if (nameMatches && typeMatches) {
+      if ((nameMatches || textMatches) && typeMatches) {
         if (matches.length >= limit) {
           truncated = true;
           return;
         }
-        matches.push({
+        const entry: (typeof matches)[number] = {
           id: node.id,
           name: node.name,
           type: node.type,
           visible: "visible" in node ? node.visible : true,
           bounds: readBounds(node),
-        });
+        };
+        if (textContent !== undefined) {
+          entry.characters = truncateText(textContent);
+        }
+        if (node.type === "TEXT") {
+          if (typeof node.fontSize === "number") {
+            entry.fontSize = roundNumber(node.fontSize, 4);
+          }
+          if (typeof node.fontName !== "symbol" && node.fontName?.family) {
+            entry.fontFamily = node.fontName.family;
+          }
+        }
+        matches.push(entry);
       }
     }
 

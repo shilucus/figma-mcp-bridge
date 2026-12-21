@@ -1,7 +1,9 @@
+import { serializeEffects } from "../appearance/effects";
 import { serializePaints } from "../appearance/paints";
-import { serializeComponentProperties } from "../components/serialize";
 import {
-  serializeNode,
+  roundNumber,
+  safeReadComponentProperties,
+  serializeNodeStyles,
   serializeWithDepth,
   type SerializableNode,
   type SerializeContext,
@@ -15,6 +17,7 @@ export type StyleRefMap = {
 
 export type DeduplicatedStylesResult = {
   nodes: SerializedNode[];
+  componentDefs?: Record<string, SerializedNode>;
   globalVars?: StyleRefMap;
 };
 
@@ -22,10 +25,13 @@ const isMixedValue = (value: unknown): value is symbol => typeof value === "symb
 
 /**
  * Extracts repeated `styles.fills` and `styles.strokes` paint arrays into a shared
- * `globalVars.styles` lookup table keyed by short ids (`s1`, `s2`, ...) to reduce
- * payload size on large screens.
+ * `globalVars.styles` lookup table keyed by short ids (`s1`, `s2`, ...) across
+ * both context nodes and `componentDefs`.
  */
-export const deduplicateStyles = (nodes: SerializedNode[]): DeduplicatedStylesResult => {
+export const deduplicateStyles = (
+  nodes: SerializedNode[],
+  componentDefs?: Record<string, SerializedNode>
+): DeduplicatedStylesResult => {
   const counts = new Map<string, number>();
 
   const countWalk = (node: SerializedNode) => {
@@ -46,6 +52,9 @@ export const deduplicateStyles = (nodes: SerializedNode[]): DeduplicatedStylesRe
   };
 
   for (const node of nodes) countWalk(node);
+  if (componentDefs) {
+    for (const def of Object.values(componentDefs)) countWalk(def);
+  }
 
   let nextId = 0;
   const keyToRef = new Map<string, string>();
@@ -59,7 +68,10 @@ export const deduplicateStyles = (nodes: SerializedNode[]): DeduplicatedStylesRe
   }
 
   if (keyToRef.size === 0) {
-    return { nodes };
+    return {
+      nodes,
+      ...(componentDefs ? { componentDefs } : {}),
+    };
   }
 
   const replaceWalk = (node: SerializedNode): SerializedNode => {
@@ -100,8 +112,15 @@ export const deduplicateStyles = (nodes: SerializedNode[]): DeduplicatedStylesRe
     };
   };
 
+  const updatedDefs = componentDefs
+    ? Object.fromEntries(
+        Object.entries(componentDefs).map(([id, def]) => [id, replaceWalk(def)])
+      )
+    : undefined;
+
   return {
     nodes: nodes.map(replaceWalk),
+    ...(updatedDefs ? { componentDefs: updatedDefs } : {}),
     globalVars: { styles: refs },
   };
 };
@@ -114,23 +133,31 @@ export type InstanceOverride = {
   visible?: boolean;
   opacity?: number;
   fills?: unknown;
+  strokes?: unknown;
+  effects?: unknown;
   mainComponentId?: string | null;
 };
 
-export type CompactInstanceNode = Omit<SerializedNode, "children" | "styles"> & {
+export type CompactInstanceNode = Omit<SerializedNode, "children"> & {
   overrides?: InstanceOverride[];
 };
 
 const readBounds = (node: SerializableNode) => {
   if ("x" in node && "y" in node && "width" in node && "height" in node) {
-    return { x: node.x, y: node.y, width: node.width, height: node.height };
+    return {
+      x: roundNumber(node.x, 2),
+      y: roundNumber(node.y, 2),
+      width: roundNumber(node.width, 2),
+      height: roundNumber(node.height, 2),
+    };
   }
   return undefined;
 };
 
 const extractInstanceOverrides = async (
   instanceNode: SceneNode,
-  componentNode: SceneNode | null
+  componentNode: SceneNode | null,
+  options: SerializeOptions = {}
 ): Promise<InstanceOverride[]> => {
   const overrides: InstanceOverride[] = [];
   if (
@@ -147,12 +174,22 @@ const extractInstanceOverrides = async (
     const compChild = componentNode.children[i];
     if (!instChild || !compChild) continue;
 
+    if (
+      !options.includeHidden &&
+      "visible" in instChild &&
+      instChild.visible === false &&
+      "visible" in compChild &&
+      compChild.visible === false
+    ) {
+      continue;
+    }
+
     const delta: Partial<InstanceOverride> = {};
     if ("visible" in instChild && "visible" in compChild && instChild.visible !== compChild.visible) {
       delta.visible = instChild.visible;
     }
     if ("opacity" in instChild && "opacity" in compChild && instChild.opacity !== compChild.opacity) {
-      delta.opacity = instChild.opacity;
+      delta.opacity = roundNumber(instChild.opacity, 4);
     }
     if (
       "fills" in instChild &&
@@ -164,6 +201,25 @@ const extractInstanceOverrides = async (
       const compPaints = serializePaints(compChild.fills);
       if (JSON.stringify(instPaints) !== JSON.stringify(compPaints)) {
         delta.fills = instPaints;
+      }
+    }
+    if (
+      "strokes" in instChild &&
+      "strokes" in compChild &&
+      !isMixedValue(instChild.strokes) &&
+      !isMixedValue(compChild.strokes)
+    ) {
+      const instStrokes = serializePaints(instChild.strokes);
+      const compStrokes = serializePaints(compChild.strokes);
+      if (JSON.stringify(instStrokes) !== JSON.stringify(compStrokes)) {
+        delta.strokes = instStrokes;
+      }
+    }
+    if ("effects" in instChild && "effects" in compChild) {
+      const instEffects = serializeEffects(instChild.effects);
+      const compEffects = serializeEffects(compChild.effects);
+      if (JSON.stringify(instEffects) !== JSON.stringify(compEffects)) {
+        delta.effects = instEffects;
       }
     }
 
@@ -179,8 +235,10 @@ const extractInstanceOverrides = async (
 
     if (instChild.type === "INSTANCE") {
       const [nestedMain, compMain] = await Promise.all([
-        instChild.getMainComponentAsync(),
-        compChild.type === "INSTANCE" ? compChild.getMainComponentAsync() : Promise.resolve(null),
+        instChild.getMainComponentAsync().catch(() => null),
+        compChild.type === "INSTANCE"
+          ? compChild.getMainComponentAsync().catch(() => null)
+          : Promise.resolve(null),
       ]);
       const swapped = (nestedMain?.id ?? null) !== (compMain?.id ?? null);
       if (swapped || Object.keys(delta).length > 0) {
@@ -193,7 +251,7 @@ const extractInstanceOverrides = async (
         });
       }
       if (!swapped && nestedMain) {
-        overrides.push(...(await extractInstanceOverrides(instChild, nestedMain)));
+        overrides.push(...(await extractInstanceOverrides(instChild, nestedMain, options)));
       }
       continue;
     }
@@ -202,7 +260,7 @@ const extractInstanceOverrides = async (
       overrides.push({ id: instChild.id, name: instChild.name, type: instChild.type, ...delta });
     }
     if ("children" in instChild && "children" in compChild) {
-      overrides.push(...(await extractInstanceOverrides(instChild, compChild)));
+      overrides.push(...(await extractInstanceOverrides(instChild, compChild, options)));
     }
   }
 
@@ -211,42 +269,46 @@ const extractInstanceOverrides = async (
 
 /**
  * Serializes nodes for `get_design_context` with component deduplication: each
- * unique main `COMPONENT` is emitted once inside `componentDefs`, while every
- * `INSTANCE` is serialized compactly with its `mainComponentId`, property values,
- * and child-level `overrides`.
+ * unique main `COMPONENT` is emitted once inside `componentDefs` (bounded by
+ * `componentDepth`), while every `INSTANCE` keeps its own instance-level `styles`,
+ * `mainComponentId`, safely read property values, and child-level `overrides`.
  */
 export const dedupeDesignContextComponents = async (
   rootNodes: readonly SerializableNode[],
   maxDepth: number,
   context: SerializeContext,
-  options: SerializeOptions = {}
+  options: SerializeOptions = {},
+  componentDepth = Math.min(maxDepth, 2)
 ): Promise<{
   nodes: SerializedNode[];
   componentDefs: Record<string, SerializedNode>;
 }> => {
   const componentDefs = new Map<string, SerializedNode>();
+  const clampedCompDepth = Math.max(0, Math.floor(componentDepth));
 
   const walk = async (
     node: SerializableNode,
     remainingDepth: number
   ): Promise<SerializedNode> => {
     if (node.type === "INSTANCE") {
-      const mainComponent = await node.getMainComponentAsync();
+      const mainComponent = await node.getMainComponentAsync().catch(() => null);
       if (mainComponent && !componentDefs.has(mainComponent.id)) {
         componentDefs.set(
           mainComponent.id,
-          await serializeNode(mainComponent, context, options)
+          await serializeWithDepth(mainComponent, clampedCompDepth, context, options)
         );
       }
+      const styles = await serializeNodeStyles(node, context, options);
       const compact: CompactInstanceNode = {
         id: node.id,
         name: node.name,
         type: node.type,
         bounds: readBounds(node),
-        mainComponentId: mainComponent?.id,
-        componentProperties: serializeComponentProperties(node.componentProperties),
+        ...(Object.keys(styles).length > 0 ? { styles } : {}),
+        ...(mainComponent ? { mainComponentId: mainComponent.id } : {}),
+        ...safeReadComponentProperties(node),
       };
-      const overrides = await extractInstanceOverrides(node, mainComponent);
+      const overrides = await extractInstanceOverrides(node, mainComponent, options);
       if (overrides.length > 0) {
         compact.overrides = overrides;
       }
@@ -266,8 +328,9 @@ export const dedupeDesignContextComponents = async (
       return { ...base, childCount: children.length };
     }
 
+    const { childCount: _ignored, ...baseWithoutCount } = base;
     return {
-      ...base,
+      ...baseWithoutCount,
       children: await Promise.all(children.map((child) => walk(child, remainingDepth - 1))),
     };
   };

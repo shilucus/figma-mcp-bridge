@@ -1,13 +1,33 @@
 import type { OperationInput } from "../registry";
 
+const findOwningPageId = (node: BaseNode): string => {
+  for (let current: BaseNode | null = node; current; current = current.parent) {
+    if (current.type === "PAGE") return current.id;
+  }
+  return figma.currentPage.id;
+};
+
 /** Read-only geometry, deliberately independent of screenshot export. */
-async function readLayoutTree(rootId: string, maxNodes = 2000) {
+async function readLayoutTree(rootId: string, maxNodes = 2000, includeHidden = false) {
   const root = await figma.getNodeByIdAsync(rootId);
-  if (!root || root.type === "DOCUMENT" || root.type === "PAGE")
-    throw new Error("Scene root required");
+  if (!root || root.type === "DOCUMENT") {
+    throw new Error(`Node not found: ${rootId}`);
+  }
+  if (root.type === "PAGE") {
+    const sampleChildren = root.children
+      .slice(0, 10)
+      .map((child) => `${child.id} (${child.name})`)
+      .join(", ");
+    throw new Error(
+      `get_layout_tree requires a SceneNode (e.g. FRAME, SECTION, INSTANCE), got PAGE "${root.name}" (${root.id}).${
+        sampleChildren ? ` Available top-level children: ${sampleChildren}` : ""
+      }`
+    );
+  }
   const nodes: unknown[] = [];
   let truncated = false;
   function visit(node: SceneNode, depth: number) {
+    if (!includeHidden && node.visible === false) return;
     if (nodes.length >= maxNodes || depth > 100) {
       truncated = true;
       return;
@@ -33,7 +53,7 @@ async function readLayoutTree(rootId: string, maxNodes = 2000) {
     atomicWithScreenshot: false,
     fileKey: figma.fileKey ?? null,
     fileName: figma.root.name,
-    pageId: figma.currentPage.id,
+    pageId: findOwningPageId(root),
     rootId,
     truncated,
     nodes,
@@ -56,5 +76,5 @@ async function readLayoutTree(rootId: string, maxNodes = 2000) {
 export const getLayoutTree = async ({ nodeIds, params }: OperationInput<"get_layout_tree">) => {
   const rootId = nodeIds[0];
   if (!rootId) throw new Error("rootId is required");
-  return readLayoutTree(rootId, params.maxNodes);
+  return readLayoutTree(rootId, params.maxNodes, params.includeHidden === true);
 };
