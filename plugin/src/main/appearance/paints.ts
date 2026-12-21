@@ -98,13 +98,27 @@ type SerializedImagePaint = PaintVisibility & {
 
 export type SerializedPaint = SerializedSolidPaint | SerializedGradientPaint | SerializedImagePaint;
 
+const roundNum = (value: number, decimals = 4): number => {
+  if (!Number.isFinite(value)) return value;
+  const rounded = Number(value.toFixed(decimals));
+  return rounded === 0 ? 0 : rounded;
+};
+
+const roundTransform = (transform: Transform | undefined): Transform | undefined => {
+  if (!transform) return undefined;
+  return [
+    [roundNum(transform[0][0], 4), roundNum(transform[0][1], 4), roundNum(transform[0][2], 4)],
+    [roundNum(transform[1][0], 4), roundNum(transform[1][1], 4), roundNum(transform[1][2], 4)],
+  ];
+};
+
 const serializeGradientStops = (
   stops: readonly ColorStop[]
 ): { color: string; opacity: number; position: number }[] =>
   stops.map((stop) => ({
     color: toHex(stop.color),
-    opacity: stop.color.a,
-    position: stop.position,
+    opacity: roundNum(stop.color.a, 4),
+    position: roundNum(stop.position, 4),
   }));
 
 /**
@@ -122,13 +136,14 @@ export const serializePaints = (
     .filter((paint) => includeHidden || paint.visible !== false)
     .flatMap((paint): SerializedPaint[] => {
       const visibility: PaintVisibility = paint.visible === false ? { visible: false } : {};
+      const opacity = typeof paint.opacity === "number" ? roundNum(paint.opacity, 4) : undefined;
       switch (paint.type) {
         case "SOLID":
           return [
             {
               type: "SOLID",
               color: toHex(paint.color),
-              opacity: paint.opacity,
+              opacity,
               ...visibility,
             },
           ];
@@ -140,8 +155,8 @@ export const serializePaints = (
             {
               type: paint.type,
               gradientStops: serializeGradientStops(paint.gradientStops),
-              gradientTransform: paint.gradientTransform,
-              opacity: paint.opacity,
+              gradientTransform: roundTransform(paint.gradientTransform)!,
+              opacity,
               ...visibility,
             },
           ];
@@ -151,8 +166,8 @@ export const serializePaints = (
               type: "IMAGE",
               scaleMode: paint.scaleMode,
               imageHash: paint.imageHash,
-              imageTransform: paint.imageTransform,
-              opacity: paint.opacity,
+              imageTransform: roundTransform(paint.imageTransform),
+              opacity,
               ...visibility,
             },
           ];

@@ -114,6 +114,44 @@ describe("serializePaints", () => {
       { type: "SOLID", color: "#000000", opacity: 1, visible: false },
     ]);
   });
+
+  test("rounds float32 noise in opacity, stops, and transforms", () => {
+    expect(
+      serializePaints([
+        {
+          type: "SOLID",
+          color: { r: 0, g: 0, b: 0 },
+          opacity: 0.10000000149011612,
+        },
+        {
+          type: "GRADIENT_LINEAR",
+          opacity: 0.6000000238418579,
+          gradientTransform: [
+            [0.35625001788139343, 0, -7.105427357601002e-15],
+            [0, 1, 0],
+          ],
+          gradientStops: [
+            { position: 0.3333333432674408, color: { r: 1, g: 1, b: 1, a: 0.4000000059604645 } },
+            { position: 1, color: { r: 0, g: 0, b: 0, a: 1 } },
+          ],
+        },
+      ])
+    ).toEqual([
+      { type: "SOLID", color: "#000000", opacity: 0.1 },
+      {
+        type: "GRADIENT_LINEAR",
+        opacity: 0.6,
+        gradientTransform: [
+          [0.3563, 0, 0],
+          [0, 1, 0],
+        ],
+        gradientStops: [
+          { color: "#ffffff", opacity: 0.4, position: 0.3333 },
+          { color: "#000000", opacity: 1, position: 1 },
+        ],
+      },
+    ]);
+  });
 });
 
 describe("gradientTransformFromAngle", () => {

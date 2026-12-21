@@ -1,4 +1,31 @@
 import type { OperationInput } from "../registry";
+import { roundNumber } from "./serializeNode";
+
+const roundRect = (rect: Rect | null | undefined): Rect | null =>
+  rect
+    ? {
+        x: roundNumber(rect.x, 2),
+        y: roundNumber(rect.y, 2),
+        width: roundNumber(rect.width, 2),
+        height: roundNumber(rect.height, 2),
+      }
+    : null;
+
+const roundTransform = (transform: Transform | null | undefined): Transform | null =>
+  transform
+    ? [
+        [
+          roundNumber(transform[0][0], 4),
+          roundNumber(transform[0][1], 4),
+          roundNumber(transform[0][2], 2),
+        ],
+        [
+          roundNumber(transform[1][0], 4),
+          roundNumber(transform[1][1], 4),
+          roundNumber(transform[1][2], 2),
+        ],
+      ]
+    : null;
 
 const findOwningPageId = (node: BaseNode): string => {
   for (let current: BaseNode | null = node; current; current = current.parent) {
@@ -38,10 +65,11 @@ async function readLayoutTree(rootId: string, maxNodes = 2000, includeHidden = f
       name: node.name,
       type: node.type,
       visible: node.visible,
-      localSize: { width: node.width, height: node.height },
-      absoluteTransform: node.absoluteTransform,
-      absoluteBoundingBox: node.absoluteBoundingBox,
-      absoluteRenderBounds: "absoluteRenderBounds" in node ? node.absoluteRenderBounds : null,
+      localSize: { width: roundNumber(node.width, 2), height: roundNumber(node.height, 2) },
+      absoluteTransform: roundTransform(node.absoluteTransform),
+      absoluteBoundingBox: roundRect(node.absoluteBoundingBox),
+      absoluteRenderBounds:
+        "absoluteRenderBounds" in node ? roundRect(node.absoluteRenderBounds) : null,
       clipsContent: "clipsContent" in node ? node.clipsContent : false,
     });
     if ("children" in node) for (const child of node.children) visit(child, depth + 1);
@@ -59,7 +87,7 @@ async function readLayoutTree(rootId: string, maxNodes = 2000, includeHidden = f
     nodes,
     capture: {
       coordinateSpace: "document-absolute",
-      window: root.absoluteBoundingBox,
+      window: roundRect(root.absoluteBoundingBox),
       exportSettings: {
         format: "PNG",
         contentsOnly: true,

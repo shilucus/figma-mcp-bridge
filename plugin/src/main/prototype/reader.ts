@@ -307,11 +307,22 @@ class PrototypeReader {
 
   private async resolveAction(action: Action): Promise<ResolvedAction> {
     switch (action.type) {
-      case "NODE":
+      case "NODE": {
+        const transition =
+          action.transition &&
+          "duration" in action.transition &&
+          typeof action.transition.duration === "number"
+            ? {
+                ...action.transition,
+                duration: Number(action.transition.duration.toFixed(4)),
+              }
+            : action.transition;
         return {
           ...action,
+          ...(transition !== action.transition ? { transition } : {}),
           destination: await this.resolveDestination(action.destinationId, action.navigation),
         };
+      }
       case "UPDATE_MEDIA_RUNTIME":
         return { ...action, destination: await this.resolveDestination(action.destinationId) };
       case "SET_VARIABLE": {
