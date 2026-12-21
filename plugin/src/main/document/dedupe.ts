@@ -24,21 +24,28 @@ export type DeduplicatedStylesResult = {
 
 const isMixedValue = (value: unknown): value is symbol => typeof value === "symbol";
 
-const DEDUPED_STYLE_FIELDS = ["fills", "strokes", "autoLayout", "padding", "constraints"] as const;
+const DEDUPED_STYLE_FIELDS = [
+  "fills",
+  "strokes",
+  "effects",
+  "autoLayout",
+  "padding",
+  "constraints",
+] as const;
 type DedupedStyleField = (typeof DEDUPED_STYLE_FIELDS)[number];
 
 const isDedupableValue = (field: DedupedStyleField, value: unknown): boolean => {
-  if (field === "fills" || field === "strokes") {
+  if (field === "fills" || field === "strokes" || field === "effects") {
     return Array.isArray(value) && value.length > 0;
   }
   return typeof value === "object" && value !== null && !Array.isArray(value);
 };
 
 /**
- * Extracts repeated `styles.fills`, `styles.strokes`, `styles.autoLayout`,
- * `styles.padding`, and `styles.constraints` values into a shared
- * `globalVars.styles` lookup table keyed by short ids (`s1`, `s2`, ...) across
- * both context nodes and `componentDefs`.
+ * Extracts repeated `styles.fills`, `styles.strokes`, `styles.effects`,
+ * `styles.autoLayout`, `styles.padding`, and `styles.constraints` values into
+ * a shared `globalVars.styles` lookup table keyed by short ids (`s1`, `s2`, ...)
+ * across context nodes, `componentDefs`, and instance `overrides`.
  */
 export const deduplicateStyles = (
   nodes: SerializedNode[],
@@ -47,17 +54,29 @@ export const deduplicateStyles = (
   const counts = new Map<string, number>();
   const rawJsonByKey = new Map<string, string>();
 
+  const countStyleRecord = (styles: Record<string, unknown> | undefined) => {
+    if (!styles) return;
+    for (const field of DEDUPED_STYLE_FIELDS) {
+      const value = styles[field];
+      if (!isDedupableValue(field, value)) continue;
+      const rawJson = JSON.stringify(value);
+      const key = `${field}:${rawJson}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      if (!rawJsonByKey.has(key)) {
+        rawJsonByKey.set(key, rawJson);
+      }
+    }
+  };
+
   const countWalk = (node: SerializedNode) => {
-    const styles = node.styles as Record<string, unknown> | undefined;
-    if (styles) {
-      for (const field of DEDUPED_STYLE_FIELDS) {
-        const value = styles[field];
-        if (!isDedupableValue(field, value)) continue;
-        const rawJson = JSON.stringify(value);
-        const key = `${field}:${rawJson}`;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
-        if (!rawJsonByKey.has(key)) {
-          rawJsonByKey.set(key, rawJson);
+    countStyleRecord(node.styles as Record<string, unknown> | undefined);
+    const overrides = (node as CompactInstanceNode).overrides;
+    if (Array.isArray(overrides)) {
+      for (const override of overrides) {
+        countStyleRecord(override as unknown as Record<string, unknown>);
+        countStyleRecord(override.styles as Record<string, unknown> | undefined);
+        if (Array.isArray(override.children)) {
+          for (const child of override.children) countWalk(child);
         }
       }
     }
@@ -89,37 +108,76 @@ export const deduplicateStyles = (
     };
   }
 
+  const replaceStyleRecord = (
+    stylesRecord: Record<string, unknown> | undefined
+  ): { record: Record<string, unknown> | undefined; changed: boolean } => {
+    if (!stylesRecord) return { record: stylesRecord, changed: false };
+    let changed = false;
+    const clone: Record<string, unknown> = { ...stylesRecord };
+    for (const field of DEDUPED_STYLE_FIELDS) {
+      const value = stylesRecord[field];
+      if (!isDedupableValue(field, value)) continue;
+      const ref = keyToRef.get(`${field}:${JSON.stringify(value)}`);
+      if (ref) {
+        clone[field] = ref;
+        changed = true;
+      }
+    }
+    return changed ? { record: clone, changed: true } : { record: stylesRecord, changed: false };
+  };
+
   const replaceWalk = (node: SerializedNode): SerializedNode => {
-    let updatedStyles = node.styles;
-    const stylesRecord = updatedStyles as Record<string, unknown> | undefined;
-    if (stylesRecord) {
-      let changed = false;
-      const clone: Record<string, unknown> = { ...stylesRecord };
-      for (const field of DEDUPED_STYLE_FIELDS) {
-        const value = stylesRecord[field];
-        if (!isDedupableValue(field, value)) continue;
-        const ref = keyToRef.get(`${field}:${JSON.stringify(value)}`);
-        if (ref) {
-          clone[field] = ref;
-          changed = true;
+    const stylesResult = replaceStyleRecord(node.styles as Record<string, unknown> | undefined);
+    const updatedStyles = stylesResult.changed
+      ? (stylesResult.record as SerializedNode["styles"])
+      : node.styles;
+
+    const overrides = (node as CompactInstanceNode).overrides;
+    let updatedOverrides: InstanceOverride[] | undefined;
+    let overridesChanged = false;
+    if (Array.isArray(overrides)) {
+      updatedOverrides = overrides.map((override) => {
+        const topResult = replaceStyleRecord(override as unknown as Record<string, unknown>);
+        const nestedStylesResult = replaceStyleRecord(
+          override.styles as Record<string, unknown> | undefined
+        );
+        const updatedOvChildren = Array.isArray(override.children)
+          ? override.children.map(replaceWalk)
+          : undefined;
+        const ovChildrenChanged =
+          updatedOvChildren !== undefined &&
+          updatedOvChildren.some((c, idx) => c !== override.children![idx]);
+        if (!topResult.changed && !nestedStylesResult.changed && !ovChildrenChanged) {
+          return override;
         }
-      }
-      if (changed) {
-        updatedStyles = clone as SerializedNode["styles"];
-      }
+        overridesChanged = true;
+        return {
+          ...(topResult.record as InstanceOverride),
+          ...(nestedStylesResult.changed
+            ? { styles: nestedStylesResult.record as SerializedNode["styles"] }
+            : {}),
+          ...(updatedOvChildren !== undefined ? { children: updatedOvChildren } : {}),
+        };
+      });
     }
 
     const updatedChildren = Array.isArray(node.children)
       ? node.children.map(replaceWalk)
       : undefined;
+    const childrenChanged =
+      updatedChildren !== undefined &&
+      updatedChildren.some((c, idx) => c !== node.children![idx]);
 
-    if (updatedStyles === node.styles && updatedChildren === undefined) {
+    if (updatedStyles === node.styles && !childrenChanged && !overridesChanged) {
       return node;
     }
     return {
       ...node,
       styles: updatedStyles,
       ...(updatedChildren !== undefined ? { children: updatedChildren } : {}),
+      ...(updatedOverrides !== undefined && overridesChanged
+        ? { overrides: updatedOverrides }
+        : {}),
     };
   };
 
@@ -140,7 +198,10 @@ export type InstanceOverride = {
   id: string;
   name: string;
   type: string;
+  bounds?: SerializedNode["bounds"];
+  styles?: SerializedNode["styles"];
   characters?: string;
+  textSegments?: SerializedNode["textSegments"];
   visible?: boolean;
   opacity?: number;
   fills?: unknown;
@@ -148,11 +209,68 @@ export type InstanceOverride = {
   effects?: unknown;
   annotations?: readonly Annotation[];
   mainComponentId?: string | null;
+  componentProperties?: SerializedNode["componentProperties"];
+  componentPropertiesError?: string;
+  children?: SerializedNode[];
+  childCount?: number;
 };
 
 export type CompactInstanceNode = Omit<SerializedNode, "children"> & {
   overrides?: InstanceOverride[];
 };
+
+const EXTRA_OVERRIDE_STYLE_KEYS = [
+  "boundVariables",
+  "explicitVariableModes",
+  "fillStyleId",
+  "fillStyleName",
+  "strokeStyleId",
+  "strokeStyleName",
+  "textStyleId",
+  "textStyleName",
+  "effectStyleId",
+  "effectStyleName",
+  "blendMode",
+  "cornerRadius",
+  "cornerRadii",
+  "cornerSmoothing",
+  "strokeWeight",
+  "strokeWeights",
+  "strokeAlign",
+  "dashPattern",
+  "clipsContent",
+  "layoutSizingHorizontal",
+  "layoutSizingVertical",
+  "layoutGrow",
+  "layoutAlign",
+  "layoutPositioning",
+  "constraints",
+  "autoLayout",
+  "padding",
+  "isMask",
+  "maskType",
+  "rotation",
+  "minWidth",
+  "maxWidth",
+  "minHeight",
+  "maxHeight",
+  "strokesIncludedInLayout",
+  "overflowDirection",
+  "fontSize",
+  "fontFamily",
+  "fontStyle",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+  "textDecoration",
+  "textAlignHorizontal",
+  "textAlignVertical",
+  "textAutoResize",
+  "textCase",
+  "textTruncation",
+  "maxLines",
+  "paragraphSpacing",
+] as const;
 
 const readBounds = (node: SerializableNode) => {
   if ("x" in node && "y" in node && "width" in node && "height" in node) {
@@ -166,13 +284,66 @@ const readBounds = (node: SerializableNode) => {
   return undefined;
 };
 
+const DEFAULT_STYLE_VALUES: Record<string, unknown> = {
+  opacity: 1,
+  blendMode: "NORMAL",
+  clipsContent: false,
+  isMask: false,
+  layoutSizingHorizontal: "FIXED",
+  layoutSizingVertical: "FIXED",
+  layoutGrow: 0,
+  layoutAlign: "INHERIT",
+  layoutPositioning: "AUTO",
+  strokesIncludedInLayout: false,
+  overflowDirection: "NONE",
+  textDecoration: "NONE",
+  textCase: "ORIGINAL",
+  textTruncation: "DISABLED",
+  paragraphSpacing: 0,
+  rotation: 0,
+  cornerSmoothing: 0,
+  cornerRadius: 0,
+};
+
+const diffExtraStyles = (
+  instStyles: Record<string, unknown> | undefined,
+  compStyles: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined => {
+  if (!instStyles && !compStyles) return undefined;
+  const delta: Record<string, unknown> = {};
+  for (const key of EXTRA_OVERRIDE_STYLE_KEYS) {
+    const rawInstVal = instStyles?.[key];
+    const compVal = compStyles?.[key];
+    const instVal =
+      rawInstVal !== undefined
+        ? rawInstVal
+        : compVal !== undefined && key in DEFAULT_STYLE_VALUES
+          ? DEFAULT_STYLE_VALUES[key]
+          : undefined;
+    if (instVal === undefined) continue;
+    if (JSON.stringify(instVal) !== JSON.stringify(compVal)) {
+      delta[key] = instVal;
+    }
+  }
+  return Object.keys(delta).length > 0 ? delta : undefined;
+};
+
+const extractTrailingIdSuffix = (id: string): string | null => {
+  const idx = id.lastIndexOf(";");
+  return idx >= 0 ? id.slice(idx + 1) : null;
+};
+
 const extractInstanceOverrides = async (
   instanceNode: SceneNode,
   componentNode: SceneNode | null,
-  options: SerializeOptions = {}
+  context: SerializeContext,
+  options: SerializeOptions = {},
+  remainingDepth = 1,
+  ensureCompDef?: (comp: ComponentNode, depthLimit: number) => Promise<void>
 ): Promise<InstanceOverride[]> => {
   const overrides: InstanceOverride[] = [];
   if (
+    remainingDepth <= 0 ||
     !componentNode ||
     !("children" in instanceNode) ||
     !("children" in componentNode)
@@ -180,11 +351,22 @@ const extractInstanceOverrides = async (
     return overrides;
   }
 
-  const pairCount = Math.min(instanceNode.children.length, componentNode.children.length);
-  for (let i = 0; i < pairCount; i++) {
+  const compChildrenById = new Map<string, SceneNode>();
+  for (const compChild of componentNode.children) {
+    compChildrenById.set(compChild.id, compChild);
+    const compSuffix = extractTrailingIdSuffix(compChild.id);
+    if (compSuffix && !compChildrenById.has(compSuffix)) {
+      compChildrenById.set(compSuffix, compChild);
+    }
+  }
+
+  for (let i = 0; i < instanceNode.children.length; i++) {
     const instChild = instanceNode.children[i];
-    const compChild = componentNode.children[i];
-    if (!instChild || !compChild) continue;
+    if (!instChild) continue;
+    const suffix = extractTrailingIdSuffix(instChild.id);
+    const compChild =
+      (suffix ? compChildrenById.get(suffix) : undefined) ?? componentNode.children[i];
+    if (!compChild) continue;
 
     if (
       !options.includeHidden &&
@@ -193,6 +375,27 @@ const extractInstanceOverrides = async (
       "visible" in compChild &&
       compChild.visible === false
     ) {
+      continue;
+    }
+
+    // Hidden in componentDef (omitted when includeHidden=false) but overridden visible in instance:
+    // emit a complete serialized snapshot so fills/opacity/gradient/bounds/constraints are not lost.
+    if (
+      !options.includeHidden &&
+      "visible" in compChild &&
+      compChild.visible === false &&
+      (!("visible" in instChild) || instChild.visible !== false)
+    ) {
+      const fullNode = await serializeWithDepth(
+        instChild,
+        Math.max(0, remainingDepth - 1),
+        context,
+        options
+      );
+      overrides.push({
+        ...fullNode,
+        visible: true,
+      } as InstanceOverride);
       continue;
     }
 
@@ -239,14 +442,49 @@ const extractInstanceOverrides = async (
       }
     }
 
+    const instBounds = readBounds(instChild);
+    const compBounds = readBounds(compChild);
+    if (instBounds && JSON.stringify(instBounds) !== JSON.stringify(compBounds)) {
+      delta.bounds = instBounds;
+    }
+
     if (instChild.type === "TEXT" && compChild.type === "TEXT") {
       if (instChild.characters !== compChild.characters) {
         delta.characters = instChild.characters;
+      }
+      const [instSerialized, compSerialized] = await Promise.all([
+        serializeWithDepth(instChild, 0, context, options),
+        serializeWithDepth(compChild, 0, context, options),
+      ]);
+      const extraStyles = diffExtraStyles(
+        instSerialized.styles as Record<string, unknown> | undefined,
+        compSerialized.styles as Record<string, unknown> | undefined
+      );
+      if (extraStyles) {
+        delta.styles = extraStyles as SerializedNode["styles"];
+      }
+      if (
+        instSerialized.textSegments &&
+        JSON.stringify(instSerialized.textSegments) !== JSON.stringify(compSerialized.textSegments)
+      ) {
+        delta.textSegments = instSerialized.textSegments;
       }
       if (Object.keys(delta).length > 0) {
         overrides.push({ id: instChild.id, name: instChild.name, type: "TEXT", ...delta });
       }
       continue;
+    }
+
+    const [instStyles, compStyles] = await Promise.all([
+      serializeNodeStyles(instChild, context, options),
+      serializeNodeStyles(compChild, context, options),
+    ]);
+    const extraStyles = diffExtraStyles(
+      instStyles as Record<string, unknown>,
+      compStyles as Record<string, unknown>
+    );
+    if (extraStyles) {
+      delta.styles = extraStyles as SerializedNode["styles"];
     }
 
     if (instChild.type === "INSTANCE") {
@@ -257,6 +495,9 @@ const extractInstanceOverrides = async (
           : Promise.resolve(null),
       ]);
       const swapped = (nestedMain?.id ?? null) !== (compMain?.id ?? null);
+      if (swapped && nestedMain && ensureCompDef) {
+        await ensureCompDef(nestedMain, Math.min(remainingDepth, 1));
+      }
       if (swapped || Object.keys(delta).length > 0) {
         overrides.push({
           id: instChild.id,
@@ -266,8 +507,19 @@ const extractInstanceOverrides = async (
           ...delta,
         });
       }
-      if (!swapped && nestedMain) {
-        overrides.push(...(await extractInstanceOverrides(instChild, nestedMain, options)));
+      if (!swapped) {
+        const baseline =
+          "children" in compChild && compChild.children.length > 0 ? compChild : nestedMain;
+        overrides.push(
+          ...(await extractInstanceOverrides(
+            instChild,
+            baseline,
+            context,
+            options,
+            remainingDepth - 1,
+            ensureCompDef
+          ))
+        );
       }
       continue;
     }
@@ -276,7 +528,16 @@ const extractInstanceOverrides = async (
       overrides.push({ id: instChild.id, name: instChild.name, type: instChild.type, ...delta });
     }
     if ("children" in instChild && "children" in compChild) {
-      overrides.push(...(await extractInstanceOverrides(instChild, compChild, options)));
+      overrides.push(
+        ...(await extractInstanceOverrides(
+          instChild,
+          compChild,
+          context,
+          options,
+          remainingDepth - 1,
+          ensureCompDef
+        ))
+      );
     }
   }
 
@@ -284,10 +545,10 @@ const extractInstanceOverrides = async (
 };
 
 /**
- * Serializes nodes for `get_design_context` with component deduplication: each
- * unique main `COMPONENT` is emitted once inside `componentDefs` (bounded by
- * `componentDepth`), while every `INSTANCE` keeps its own instance-level `styles`,
- * `mainComponentId`, safely read property values, and child-level `overrides`.
+ * Serializes nodes for `get_design_context` with component deduplication: only
+ * main `COMPONENT`s referenced at least twice within the traversed root trees
+ * are emitted inside `componentDefs` (bounded by `componentDepth`), while
+ * single-use instances are serialized inline to avoid payload bloat.
  */
 export const dedupeDesignContextComponents = async (
   rootNodes: readonly SerializableNode[],
@@ -300,20 +561,93 @@ export const dedupeDesignContextComponents = async (
   componentDefs: Record<string, SerializedNode>;
 }> => {
   const componentDefs = new Map<string, SerializedNode>();
+  const serializedDepthByCompId = new Map<string, number>();
+  const inFlightCompDepth = new Map<string, number>();
   const clampedCompDepth = Math.max(0, Math.floor(componentDepth));
+  const mainCompByInstId = new Map<string, ComponentNode | null>();
+  const compUseCounts = new Map<string, number>();
+
+  const getMainCached = async (inst: InstanceNode): Promise<ComponentNode | null> => {
+    if (mainCompByInstId.has(inst.id)) {
+      return mainCompByInstId.get(inst.id) ?? null;
+    }
+    const main = await inst.getMainComponentAsync().catch(() => null);
+    mainCompByInstId.set(inst.id, main);
+    return main;
+  };
+
+  const countUsage = async (node: SerializableNode, remainingDepth: number): Promise<void> => {
+    if (node.type === "INSTANCE") {
+      const main = await getMainCached(node);
+      if (main) {
+        compUseCounts.set(main.id, (compUseCounts.get(main.id) ?? 0) + 1);
+      }
+      return;
+    }
+    if (!("children" in node) || remainingDepth <= 0) return;
+    const children = options.includeHidden
+      ? node.children
+      : node.children.filter((child) => child.visible !== false);
+    await Promise.all(children.map((child) => countUsage(child, remainingDepth - 1)));
+  };
+
+  await Promise.all(rootNodes.map((node) => countUsage(node, maxDepth)));
+
+  const ensureComponentDef = async (
+    comp: ComponentNode,
+    depthLimit: number
+  ): Promise<void> => {
+    const clamped = Math.max(0, Math.floor(depthLimit));
+    const doneDepth = serializedDepthByCompId.get(comp.id) ?? -1;
+    const activeDepth = inFlightCompDepth.get(comp.id) ?? -1;
+    if (doneDepth >= clamped || activeDepth >= clamped) return;
+    inFlightCompDepth.set(comp.id, Math.max(activeDepth, clamped));
+    const serialized = await serializeWithDepth(comp, clamped, context, options);
+    const prevDone = serializedDepthByCompId.get(comp.id) ?? -1;
+    if (clamped >= prevDone) {
+      serializedDepthByCompId.set(comp.id, clamped);
+      componentDefs.set(comp.id, serialized);
+    }
+
+    if (clamped <= 0 || !("children" in comp)) return;
+
+    const collectNestedMains = async (
+      node: SceneNode,
+      remaining: number
+    ): Promise<void> => {
+      if (remaining < 0) return;
+      if (node.type === "INSTANCE") {
+        const nestedMain = await getMainCached(node);
+        if (nestedMain) {
+          await ensureComponentDef(nestedMain, Math.min(clamped, 1));
+        }
+        return;
+      }
+      if (remaining === 0 || !("children" in node)) return;
+      const children = options.includeHidden
+        ? node.children
+        : node.children.filter((child) => child.visible !== false);
+      await Promise.all(children.map((child) => collectNestedMains(child, remaining - 1)));
+    };
+
+    const children = options.includeHidden
+      ? comp.children
+      : comp.children.filter((child) => child.visible !== false);
+    await Promise.all(children.map((child) => collectNestedMains(child, clamped - 1)));
+  };
 
   const walk = async (
     node: SerializableNode,
     remainingDepth: number
   ): Promise<SerializedNode> => {
     if (node.type === "INSTANCE") {
-      const mainComponent = await node.getMainComponentAsync().catch(() => null);
-      if (mainComponent && !componentDefs.has(mainComponent.id)) {
-        componentDefs.set(
-          mainComponent.id,
-          await serializeWithDepth(mainComponent, clampedCompDepth, context, options)
-        );
+      const mainComponent = await getMainCached(node);
+      const useCount = mainComponent ? (compUseCounts.get(mainComponent.id) ?? 0) : 0;
+      if (!mainComponent || useCount < 2) {
+        return serializeWithDepth(node, remainingDepth, context, options);
       }
+
+      await ensureComponentDef(mainComponent, clampedCompDepth);
       const styles = await serializeNodeStyles(node, context, options);
       const annotations = readNodeAnnotations(node);
       const compact: CompactInstanceNode = {
@@ -323,10 +657,17 @@ export const dedupeDesignContextComponents = async (
         bounds: readBounds(node),
         ...(annotations ? { annotations } : {}),
         ...(Object.keys(styles).length > 0 ? { styles } : {}),
-        ...(mainComponent ? { mainComponentId: mainComponent.id } : {}),
+        mainComponentId: mainComponent.id,
         ...safeReadComponentProperties(node),
       };
-      const overrides = await extractInstanceOverrides(node, mainComponent, options);
+      const overrides = await extractInstanceOverrides(
+        node,
+        mainComponent,
+        context,
+        options,
+        clampedCompDepth,
+        ensureComponentDef
+      );
       if (overrides.length > 0) {
         compact.overrides = overrides;
       }
