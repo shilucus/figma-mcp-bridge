@@ -1,5 +1,5 @@
 import { requirePrototypes } from "../figma/editor";
-import { getSceneNodeById } from "../figma/lookup";
+import { findNodeByIdAsync, getSceneNodeById } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 import { describeConnections, traceFlow } from "./reader";
 
@@ -9,7 +9,7 @@ export const getPrototypeConnections = async ({
 }: OperationInput<"get_prototype_connections">) => {
   requirePrototypes("get_prototype_connections");
   const nodeId = nodeIds[0];
-  const root = nodeId ? await figma.getNodeByIdAsync(nodeId) : figma.currentPage;
+  const root = nodeId ? await findNodeByIdAsync(nodeId) : figma.currentPage;
   if (!root || root.type === "DOCUMENT") {
     throw new Error(`Node not found: ${nodeId}`);
   }

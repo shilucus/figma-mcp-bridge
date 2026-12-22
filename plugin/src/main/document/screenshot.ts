@@ -1,6 +1,36 @@
-import { isSceneNode } from "../figma/lookup";
+import { findNodeByIdAsync, isSceneNode } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 import { roundNumber } from "./serializeNode";
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+const readUint32BE = (bytes: Uint8Array, offset: number): number =>
+  ((bytes[offset] << 24) |
+    (bytes[offset + 1] << 16) |
+    (bytes[offset + 2] << 8) |
+    bytes[offset + 3]) >>>
+  0;
+
+const readPngDimensions = (
+  bytes: Uint8Array
+): { pixelWidth: number; pixelHeight: number } | null => {
+  if (bytes.length < 24) return null;
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+  if (
+    bytes[12] !== 0x49 ||
+    bytes[13] !== 0x48 ||
+    bytes[14] !== 0x44 ||
+    bytes[15] !== 0x52
+  ) {
+    return null;
+  }
+  const pixelWidth = readUint32BE(bytes, 16);
+  const pixelHeight = readUint32BE(bytes, 20);
+  if (pixelWidth === 0 || pixelHeight === 0) return null;
+  return { pixelWidth, pixelHeight };
+};
 
 const isContinuationByte = (byte: number | undefined): byte is number =>
   byte !== undefined && (byte & 0xc0) === 0x80;
@@ -80,15 +110,27 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
 
   let targetNodes: SceneNode[];
   const missing: string[] = [];
+  const nonExportablePages: PageNode[] = [];
   if (nodeIds.length > 0) {
+    const isBatch = nodeIds.length > 1;
     const resolved = await Promise.all(
-      nodeIds.map(async (id) => ({ id, node: await figma.getNodeByIdAsync(id) }))
+      nodeIds.map(async (id) => {
+        try {
+          return { id, node: await findNodeByIdAsync(id) };
+        } catch (err) {
+          if (!isBatch) throw err;
+          return { id, node: null };
+        }
+      })
     );
     targetNodes = [];
     for (const entry of resolved) {
       if (isSceneNode(entry.node)) {
         targetNodes.push(entry.node);
       } else {
+        if (entry.node?.type === "PAGE") {
+          nonExportablePages.push(entry.node);
+        }
         missing.push(entry.id);
       }
     }
@@ -97,6 +139,27 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
   }
 
   if (targetNodes.length === 0) {
+    if (nonExportablePages.length > 0) {
+      const page = nonExportablePages[0];
+      if (typeof page.loadAsync === "function") {
+        await page.loadAsync();
+      }
+      const sampleChildren = page.children
+        .slice(0, 10)
+        .map((child) => `${child.id} (${child.name})`)
+        .join(", ");
+      const otherMissing = missing.filter(
+        (id) => !nonExportablePages.some((p) => p.id === id)
+      );
+      throw new Error(
+        `get_screenshot requires SceneNode(s) (e.g. FRAME, SECTION, INSTANCE), got PAGE "${page.name}" (${page.id}).${
+          sampleChildren ? ` Available top-level children: ${sampleChildren}` : ""
+        }${otherMissing.length > 0 ? ` Also missing or not exportable: ${otherMissing.join(", ")}.` : ""}`
+      );
+    }
+    if (missing.length > 0) {
+      throw new Error(`get_screenshot: node(s) not found or not exportable: ${missing.join(", ")}`);
+    }
     throw new Error("No nodes to export. Select nodes or provide nodeId or nodeIds.");
   }
 
@@ -123,6 +186,7 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
       const bytes = await node.exportAsync(settings);
       const base64 = figma.base64Encode(bytes);
       const svg = format === "SVG" ? decodeUtf8(bytes) : undefined;
+      const pngDims = format === "PNG" ? readPngDimensions(bytes) : null;
       return {
         nodeId: node.id,
         nodeName: node.name,
@@ -131,6 +195,7 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
         ...(svg !== undefined ? { svg } : {}),
         width: roundNumber(node.width, 2),
         height: roundNumber(node.height, 2),
+        ...(pngDims ?? {}),
       };
     })
   );

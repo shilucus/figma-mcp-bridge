@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { resetFallbackFileKeyForTests } from "../figma/fileKey";
 import { scanPrototype, traceFlow } from "./reader";
 
 type FakeNode = {
@@ -97,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "figma");
+  resetFallbackFileKeyForTests();
 });
 
 const ref = (id: string, name: string, type: NodeType) => ({ id, name, type });
@@ -187,4 +189,153 @@ test("traceFlow follows screen navigation breadth-first and flags revisits", asy
     },
     { source: "2:2", kind: "screen", conditions: [null], toScreen: null, revisit: undefined },
   ]);
+});
+
+test("recovers INSTANCE CHANGE_TO destinationId from mainComponent reactions", async () => {
+  const variantB: FakeNode = { id: "10:2", name: "State=Active", type: "COMPONENT", reactions: [] };
+  const variantC: FakeNode = { id: "10:3", name: "State=Disabled", type: "COMPONENT", reactions: [] };
+  const mainComponent = {
+    id: "10:1",
+    name: "State=Default",
+    type: "COMPONENT",
+    reactions: [
+      {
+        trigger: { type: "ON_HOVER" },
+        actions: [{ type: "NODE", destinationId: "10:2", navigation: "CHANGE_TO", transition: null }],
+      },
+      {
+        trigger: onClick,
+        actions: [
+          {
+            type: "CONDITIONAL",
+            conditionalBlocks: [
+              {
+                condition: isDarkMode,
+                actions: [
+                  { type: "NODE", destinationId: "10:3", navigation: "CHANGE_TO", transition: null },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  let loadCount = 0;
+  const instance = {
+    id: "10:10",
+    name: "Toggle",
+    type: "INSTANCE",
+    reactions: [
+      {
+        trigger: onClick,
+        actions: [
+          {
+            type: "CONDITIONAL",
+            conditionalBlocks: [
+              {
+                condition: isDarkMode,
+                actions: [
+                  { type: "NODE", destinationId: null, navigation: "CHANGE_TO", transition: null },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        trigger: { type: "ON_HOVER" },
+        actions: [{ type: "NODE", destinationId: null, navigation: "CHANGE_TO", transition: null }],
+      },
+    ],
+    getMainComponentAsync: async () => {
+      loadCount++;
+      return mainComponent;
+    },
+  };
+  const screen: FakeNode = { id: "10:0", name: "Screen", type: "FRAME", reactions: [], children: [instance] };
+  const page = {
+    id: "0:2",
+    name: "Variants",
+    type: "PAGE",
+    flowStartingPoints: [],
+    children: [screen, variantB, variantC],
+    loadAsync: async () => {},
+  };
+  variantB.parent = page;
+  variantC.parent = page;
+  screen.parent = page;
+  Object.assign(instance, { parent: screen });
+  const lookup = new Map<string, unknown>([
+    ["10:0", screen],
+    ["10:2", variantB],
+    ["10:3", variantC],
+  ]);
+  Object.assign(globalThis, {
+    figma: {
+      fileKey: "file-key",
+      root: { name: "Variant file" },
+      currentPage: page,
+      getNodeByIdAsync: async (id: string) => lookup.get(id) ?? null,
+    },
+  });
+
+  const scan = await scanPrototype(figma.currentPage.children[0]);
+  expect(loadCount).toBe(1);
+  expect(scan.connections[0].reactions[0].actions[0]).toMatchObject({
+    type: "CONDITIONAL",
+    conditionalBlocks: [
+      {
+        actions: [
+          {
+            destinationId: "10:3",
+            destination: { status: "resolved", id: "10:3", name: "State=Disabled" },
+          },
+        ],
+      },
+    ],
+  });
+  expect(scan.connections[0].reactions[1].actions[0]).toMatchObject({
+    destinationId: "10:2",
+    destination: { status: "resolved", id: "10:2", name: "State=Active" },
+  });
+});
+
+test("traceFlow records unresolved CHANGE_TO and uses unsaved-* fallback fileKey", async () => {
+  const broken = {
+    id: "20:2",
+    name: "Broken",
+    type: "INSTANCE",
+    reactions: [
+      {
+        trigger: onClick,
+        actions: [{ type: "NODE", destinationId: null, navigation: "CHANGE_TO", transition: null }],
+      },
+    ],
+    getMainComponentAsync: async () => null,
+  };
+  const screen: FakeNode = { id: "20:1", name: "Home", type: "FRAME", reactions: [], children: [broken] };
+  const page = {
+    id: "0:3",
+    name: "Unsaved",
+    type: "PAGE",
+    flowStartingPoints: [],
+    children: [screen],
+    loadAsync: async () => {},
+  };
+  screen.parent = page;
+  Object.assign(broken, { parent: screen });
+  Object.assign(globalThis, {
+    figma: {
+      root: { name: "Untitled" },
+      currentPage: page,
+      getNodeByIdAsync: async () => {
+        throw new Error("lookup boom");
+      },
+    },
+  });
+
+  const trace = await traceFlow(figma.currentPage.children[0]);
+  expect(trace.fileKey).toMatch(/^unsaved-/);
+  expect(trace.unresolved).toEqual([{ edgeIndex: 0, destinationId: null }]);
 });

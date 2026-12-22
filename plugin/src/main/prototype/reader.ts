@@ -6,7 +6,8 @@
  * names, and destinations to the screen and page that contain them.
  */
 
-import { ensureOwningPageLoaded } from "../figma/lookup";
+import { getFileKey } from "../figma/fileKey";
+import { ensureOwningPageLoaded, findNodeByIdAsync } from "../figma/lookup";
 
 const DEFAULT_MAX_NODES = 5000;
 const DEFAULT_MAX_SCREENS = 25;
@@ -184,9 +185,35 @@ function memoize<T>(load: (id: string) => Promise<T>): (id: string) => Promise<T
   };
 }
 
+const getReactionActions = (reaction: Reaction): ReadonlyArray<Action> =>
+  // `action` is the deprecated single-action form of `actions`.
+  reaction.actions ?? (reaction.action ? [reaction.action] : []);
+
+const hasUnresolvedChangeTo = (actions: ReadonlyArray<Action>): boolean =>
+  actions.some((action) => {
+    if (action.type === "NODE") {
+      return action.navigation === "CHANGE_TO" && !action.destinationId;
+    }
+    if (action.type === "CONDITIONAL") {
+      return action.conditionalBlocks.some((block) => hasUnresolvedChangeTo(block.actions));
+    }
+    return false;
+  });
+
+const findFallbackReaction = (
+  mainReactions: ReadonlyArray<Reaction> | undefined,
+  trigger: Reaction["trigger"],
+  reactionIndex: number
+): Reaction | undefined => {
+  if (!mainReactions || !trigger) return undefined;
+  const atIndex = mainReactions[reactionIndex];
+  if (atIndex?.trigger?.type === trigger.type) return atIndex;
+  return mainReactions.find((candidate) => candidate.trigger?.type === trigger.type);
+};
+
 /** Resolves IDs once per request, however many reactions reference them. */
 class PrototypeReader {
-  private readonly getNode = memoize((id) => figma.getNodeByIdAsync(id));
+  private readonly getNode = memoize((id) => findNodeByIdAsync(id).catch(() => null));
   private readonly getVariable = memoize((id) => figma.variables.getVariableByIdAsync(id));
   private readonly getCollection = memoize((id) =>
     figma.variables.getVariableCollectionByIdAsync(id)
@@ -265,6 +292,14 @@ class PrototypeReader {
               kind: edgeKind(action),
             };
             const edgeIndex = trace.edges.push(edge) - 1;
+            let unresolvedDestination = false;
+            if (
+              (action.type === "NODE" || action.type === "UPDATE_MEDIA_RUNTIME") &&
+              (action.destination === null || action.destination.status === "missing")
+            ) {
+              unresolvedDestination = true;
+              trace.unresolved.push({ edgeIndex, destinationId: action.destinationId ?? null });
+            }
             if (!isScreenNavigation(action)) continue;
 
             const { destination } = action;
@@ -273,7 +308,9 @@ class PrototypeReader {
             const target = targetId ? await this.getNode(targetId) : null;
             if (!target) {
               edge.toScreen = null;
-              trace.unresolved.push({ edgeIndex, destinationId: action.destinationId });
+              if (!unresolvedDestination) {
+                trace.unresolved.push({ edgeIndex, destinationId: action.destinationId ?? null });
+              }
               continue;
             }
             edge.toScreen = toRef(target);
@@ -290,28 +327,64 @@ class PrototypeReader {
 
   private async describeNode(node: SceneNode & ReactionMixin): Promise<NodeConnections> {
     const chain = screenChain(node);
+    let mainReactions: ReadonlyArray<Reaction> | undefined;
+    if (
+      node.type === "INSTANCE" &&
+      node.reactions.some((reaction) => hasUnresolvedChangeTo(getReactionActions(reaction)))
+    ) {
+      try {
+        const mainComponent =
+          typeof node.getMainComponentAsync === "function"
+            ? await node.getMainComponentAsync()
+            : null;
+        mainReactions = mainComponent?.reactions;
+      } catch {
+        mainReactions = undefined;
+      }
+    }
     return {
       ...toRef(node),
       instanceSublayer: node.id.startsWith("I"),
       path: chain.map((ancestor) => ancestor.name),
       screen: chain.length > 0 ? toRef(chain[0]) : null,
       reactions: await Promise.all(
-        node.reactions.map(async ({ trigger, action, actions }) => ({
-          trigger,
-          // `action` is the deprecated single-action form of `actions`.
-          actions: await this.resolveActions(actions ?? (action ? [action] : [])),
-        }))
+        node.reactions.map(async (reaction, index) => {
+          const fallbackReaction = findFallbackReaction(mainReactions, reaction.trigger, index);
+          const fallbackActions = fallbackReaction
+            ? getReactionActions(fallbackReaction)
+            : undefined;
+          return {
+            trigger: reaction.trigger,
+            actions: await this.resolveActions(getReactionActions(reaction), fallbackActions),
+          };
+        })
       ),
     };
   }
 
-  private resolveActions(actions: ReadonlyArray<Action>): Promise<ResolvedAction[]> {
-    return Promise.all(actions.map((action) => this.resolveAction(action)));
+  private resolveActions(
+    actions: ReadonlyArray<Action>,
+    fallbackActions?: ReadonlyArray<Action>
+  ): Promise<ResolvedAction[]> {
+    return Promise.all(
+      actions.map((action, index) => this.resolveAction(action, fallbackActions?.[index]))
+    );
   }
 
-  private async resolveAction(action: Action): Promise<ResolvedAction> {
+  private async resolveAction(
+    action: Action,
+    fallbackAction?: Action
+  ): Promise<ResolvedAction> {
     switch (action.type) {
       case "NODE": {
+        const destinationId =
+          !action.destinationId &&
+          action.navigation === "CHANGE_TO" &&
+          fallbackAction?.type === "NODE" &&
+          fallbackAction.navigation === "CHANGE_TO" &&
+          fallbackAction.destinationId
+            ? fallbackAction.destinationId
+            : action.destinationId;
         const transition =
           action.transition &&
           "duration" in action.transition &&
@@ -323,8 +396,9 @@ class PrototypeReader {
             : action.transition;
         return {
           ...action,
+          ...(destinationId !== action.destinationId ? { destinationId } : {}),
           ...(transition !== action.transition ? { transition } : {}),
-          destination: await this.resolveDestination(action.destinationId, action.navigation),
+          destination: await this.resolveDestination(destinationId, action.navigation),
         };
       }
       case "UPDATE_MEDIA_RUNTIME":
@@ -354,10 +428,16 @@ class PrototypeReader {
         return {
           type: "CONDITIONAL",
           conditionalBlocks: await Promise.all(
-            action.conditionalBlocks.map(async ({ condition, actions }) => ({
-              condition: condition ?? null,
-              actions: await this.resolveActions(actions),
-            }))
+            action.conditionalBlocks.map(async ({ condition, actions }, blockIndex) => {
+              const fallbackBlockActions =
+                fallbackAction?.type === "CONDITIONAL"
+                  ? fallbackAction.conditionalBlocks[blockIndex]?.actions
+                  : undefined;
+              return {
+                condition: condition ?? null,
+                actions: await this.resolveActions(actions, fallbackBlockActions),
+              };
+            })
           ),
         };
       default:
@@ -396,7 +476,7 @@ function describeFile(node: BaseNode) {
   const page = pageOf(node);
   return {
     schemaVersion: 1,
-    fileKey: figma.fileKey ?? null,
+    fileKey: getFileKey(),
     fileName: figma.root.name,
     page: page && toRef(page),
     flowStartingPoints: page?.flowStartingPoints ?? [],
