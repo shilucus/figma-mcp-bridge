@@ -1,8 +1,10 @@
+import { getFileKey } from "../figma/fileKey";
 import type { OperationInput } from "../registry";
 
 export const getMetadata = () => ({
   editorType: figma.editorType,
   fileName: figma.root.name,
+  fileKey: getFileKey(),
   currentPageId: figma.currentPage.id,
   currentPageName: figma.currentPage.name,
   pageCount: figma.root.children.length,

@@ -1,3 +1,5 @@
+import { getFileKey } from "../figma/fileKey";
+import { findNodeByIdAsync } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 import { roundNumber } from "./serializeNode";
 
@@ -36,7 +38,7 @@ const findOwningPageId = (node: BaseNode): string => {
 
 /** Read-only geometry, deliberately independent of screenshot export. */
 async function readLayoutTree(rootId: string, maxNodes = 2000, includeHidden = false) {
-  const root = await figma.getNodeByIdAsync(rootId);
+  const root = await findNodeByIdAsync(rootId);
   if (!root || root.type === "DOCUMENT") {
     throw new Error(`Node not found: ${rootId}`);
   }
@@ -79,7 +81,7 @@ async function readLayoutTree(rootId: string, maxNodes = 2000, includeHidden = f
     schemaVersion: 1,
     snapshotId: new Date().toISOString(),
     atomicWithScreenshot: false,
-    fileKey: figma.fileKey ?? null,
+    fileKey: getFileKey(),
     fileName: figma.root.name,
     pageId: findOwningPageId(root),
     rootId,

@@ -4,8 +4,19 @@ export const isSceneNode = (node: BaseNode | null): node is SceneNode =>
 export const supportsChildren = (node: BaseNode): node is BaseNode & ChildrenMixin =>
   "appendChild" in node;
 
+export const findNodeByIdAsync = async (nodeId: string): Promise<BaseNode | null> => {
+  try {
+    return await figma.getNodeByIdAsync(nodeId);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Node "${nodeId}" could not be loaded (Figma lookup failed: ${detail}). Verify the node ID exists in the current file.`
+    );
+  }
+};
+
 export const getSceneNodeById = async (nodeId: string): Promise<SceneNode> => {
-  const node = await figma.getNodeByIdAsync(nodeId);
+  const node = await findNodeByIdAsync(nodeId);
   if (!isSceneNode(node)) {
     throw new Error(`Node not found: ${nodeId}`);
   }
@@ -13,7 +24,7 @@ export const getSceneNodeById = async (nodeId: string): Promise<SceneNode> => {
 };
 
 export const getParentNodeById = async (parentId: string): Promise<BaseNode & ChildrenMixin> => {
-  const parent = await figma.getNodeByIdAsync(parentId);
+  const parent = await findNodeByIdAsync(parentId);
   if (!parent || parent.type === "DOCUMENT" || !supportsChildren(parent)) {
     throw new Error(`Parent does not support children: ${parentId}`);
   }

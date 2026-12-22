@@ -13,6 +13,7 @@ const installFigma = (editorType: string) =>
   Object.assign(globalThis, {
     figma: {
       editorType,
+      fileKey: "test-file-key",
       root: { name: "Design file", children: [page] },
       currentPage: page,
       getNodeByIdAsync: async (id: string) => (id === frame.id ? frame : null),
@@ -77,6 +78,7 @@ describe("request dispatch", () => {
       data: {
         editorType: "dev",
         fileName: "Design file",
+        fileKey: "test-file-key",
         currentPageId: "0:1",
         currentPageName: "Page 1",
         pageCount: 1,
