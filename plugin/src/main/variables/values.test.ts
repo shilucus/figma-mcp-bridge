@@ -36,6 +36,27 @@ describe("serializeVariableValue", () => {
       a: 0.25,
     });
   });
+
+  test("rounds float32 noise in numbers and color channels and normalizes -0 to 0", () => {
+    expect(serializeVariableValue(0.6000000238418579)).toBe(0.6);
+    expect(serializeVariableValue(21.95199966430664)).toBe(21.952);
+    expect(serializeVariableValue(-0.5853866)).toBe(-0.5854);
+    expect(serializeVariableValue(-0.00001)).toBe(0);
+    expect(
+      serializeVariableValue({
+        r: 0.6000000238418579,
+        g: 0.3333333432674408,
+        b: -0.00001,
+        a: 0.800000011920929,
+      })
+    ).toEqual({
+      type: "COLOR",
+      r: 0.6,
+      g: 0.3333,
+      b: 0,
+      a: 0.8,
+    });
+  });
 });
 
 test("serializeValuesByMode keeps mode ids as keys", () => {

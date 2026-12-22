@@ -97,6 +97,13 @@ describe("serializePaints", () => {
         imageTransform: undefined,
         opacity: undefined,
       },
+      {
+        type: "VIDEO",
+        scaleMode: "FILL",
+        videoHash: "def",
+        videoTransform: undefined,
+        opacity: undefined,
+      },
     ]);
   });
 
@@ -184,6 +191,42 @@ describe("serializePaints", () => {
         rotation: 90,
         filters: { exposure: 0.25 },
         blendMode: "OVERLAY",
+      },
+    ]);
+  });
+
+  test("serializes VIDEO paints including hidden paints when asked to", () => {
+    const videoPaint: VideoPaint = {
+      type: "VIDEO",
+      scaleMode: "CROP",
+      videoHash: "vid1",
+      videoTransform: [
+        [0.5000000596046448, 0, -7.105427357601002e-15],
+        [0, 0.750000011920929, 0.2500000149011612],
+      ],
+      opacity: 0.800000011920929,
+      scalingFactor: 0.3333333432674408,
+      rotation: 90.00000250447827,
+      filters: { saturation: -0.4000000059604645, highlights: 0 },
+      blendMode: "SCREEN",
+      visible: false,
+    };
+    expect(serializePaints([videoPaint])).toEqual([]);
+    expect(serializePaints([videoPaint], { includeHidden: true })).toEqual([
+      {
+        type: "VIDEO",
+        scaleMode: "CROP",
+        videoHash: "vid1",
+        videoTransform: [
+          [0.5, 0, 0],
+          [0, 0.75, 0.25],
+        ],
+        opacity: 0.8,
+        scalingFactor: 0.3333,
+        rotation: 90,
+        filters: { saturation: -0.4 },
+        blendMode: "SCREEN",
+        visible: false,
       },
     ]);
   });

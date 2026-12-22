@@ -104,7 +104,23 @@ type SerializedImagePaint = PaintVisibility &
     filters?: Record<string, number>;
   };
 
-export type SerializedPaint = SerializedSolidPaint | SerializedGradientPaint | SerializedImagePaint;
+type SerializedVideoPaint = PaintVisibility &
+  PaintBlend & {
+    type: "VIDEO";
+    scaleMode: string;
+    videoHash?: string | null;
+    videoTransform?: Transform;
+    opacity?: number;
+    scalingFactor?: number;
+    rotation?: number;
+    filters?: Record<string, number>;
+  };
+
+export type SerializedPaint =
+  | SerializedSolidPaint
+  | SerializedGradientPaint
+  | SerializedImagePaint
+  | SerializedVideoPaint;
 
 const roundNum = (value: number, decimals = 4): number => {
   if (!Number.isFinite(value)) return value;
@@ -144,7 +160,7 @@ const serializeImageFilters = (filters: unknown): Record<string, number> | undef
 };
 
 /**
- * Visible solid, gradient and image paints, with colors as hex. `includeHidden` keeps hidden
+ * Visible solid, gradient, image and video paints, with colors as hex. `includeHidden` keeps hidden
  * paints too, marked `visible: false`, for snapshots that must restore every paint.
  */
 export const serializePaints = (
@@ -198,6 +214,29 @@ export const serializePaints = (
               scaleMode: paint.scaleMode,
               imageHash: paint.imageHash,
               imageTransform: roundTransform(paint.imageTransform),
+              opacity,
+              ...(typeof paint.scalingFactor === "number"
+                ? { scalingFactor: roundNum(paint.scalingFactor, 4) }
+                : {}),
+              ...(rotation !== undefined ? { rotation } : {}),
+              ...(filters ? { filters } : {}),
+              ...blend,
+              ...visibility,
+            },
+          ];
+        }
+        case "VIDEO": {
+          const filters = serializeImageFilters(paint.filters);
+          const rotation =
+            typeof paint.rotation === "number" && Math.abs(paint.rotation) >= 0.01
+              ? roundNum(paint.rotation, 2)
+              : undefined;
+          return [
+            {
+              type: "VIDEO",
+              scaleMode: paint.scaleMode,
+              videoHash: paint.videoHash,
+              videoTransform: roundTransform(paint.videoTransform),
               opacity,
               ...(typeof paint.scalingFactor === "number"
                 ? { scalingFactor: roundNum(paint.scalingFactor, 4) }
