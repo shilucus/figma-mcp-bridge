@@ -344,4 +344,45 @@ describe("Leader runtime hardening", () => {
       }
     }
   });
+
+  it("rejects /rpc with unmatched URL fileKey while a single unsaved-* plugin is connected and includes guidance", async () => {
+    const port = await getEphemeralPort();
+    const prevToken = process.env.FIGMA_BRIDGE_TOKEN;
+    delete process.env.FIGMA_BRIDGE_TOKEN;
+    const leader = new Leader(port, "127.0.0.1");
+    await leader.start();
+    let unsavedWs = null;
+
+    try {
+      unsavedWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?fileKey=unsaved-123&fileName=LocalDraft&pluginVersion=0.0.30`,
+        { headers: { Origin: "null" } }
+      );
+      await new Promise((resolve, reject) => {
+        unsavedWs.once("open", resolve);
+        unsavedWs.once("error", reject);
+      });
+
+      const rpcRes = await httpPost(port, "/rpc", {
+        tool: "get_metadata",
+        fileKey: "abc123UrlKey",
+      });
+      assert.equal(rpcRes.status, 200);
+      assert.equal(rpcRes.body.data, undefined);
+      assert.match(rpcRes.body.error ?? "", /No plugin connected for fileKey "abc123UrlKey"/);
+      assert.match(rpcRes.body.error ?? "", /fileKey: unsaved-123/);
+      assert.match(
+        rpcRes.body.error ?? "",
+        /Note: local\/dev plugins cannot read Figma's URL fileKey and register under an "unsaved-\*" session key; pass that session fileKey from list_files or omit fileKey when only one file is connected\./
+      );
+    } finally {
+      unsavedWs?.close();
+      leader.stop();
+      if (prevToken === undefined) {
+        delete process.env.FIGMA_BRIDGE_TOKEN;
+      } else {
+        process.env.FIGMA_BRIDGE_TOKEN = prevToken;
+      }
+    }
+  });
 });

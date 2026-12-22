@@ -144,7 +144,7 @@ interface SaveScreenshotItemResult {
 export function registerTools(server: McpServer, node: Node, port: number): void {
   server.tool(
     "list_files",
-    "List all currently connected Figma/FigJam files. Returns fileKey and fileName for each. Use the fileKey to target a specific file in other tools.",
+    "List all currently connected Figma/FigJam files. Returns fileKey and fileName for each. Local/dev plugins may register under an unsaved-* session key when Figma omits figma.fileKey. Use the returned fileKey to target a specific file in other tools.",
     async (): Promise<ToolResult> => {
       try {
         let files = node.listConnectedFiles();
@@ -410,7 +410,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_screenshot",
-    "Export a screenshot of the selected nodes or specific nodes by nodeId or nodeIds. Returns base64-encoded image data (and decoded UTF-8 svg text when format is 'SVG'); width/height are the node's size, not the image's. Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
+    "Export a screenshot of the selected nodes or specific nodes by nodeId or nodeIds. Returns base64-encoded image data (and decoded UTF-8 svg text when format is 'SVG'); width/height are the node's size, while PNG exports also include pixelWidth/pixelHeight. Recommend scale: 1 for very tall screens (>2500px). Works in both Figma and FigJam. When multiple files are connected, specify fileKey.",
     toolInputSchemas.get_screenshot.shape,
     async ({ nodeId, nodeIds, format, scale, clip, fileKey }): Promise<ToolResult> => {
       const params: PluginParamsMap["get_screenshot"] = {};

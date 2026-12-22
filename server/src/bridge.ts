@@ -232,7 +232,10 @@ export class Bridge {
           available.length > 0
             ? ` Connected files: ${available.map((f) => `"${f.fileName}" (fileKey: ${f.fileKey})`).join(", ")}`
             : " No files are currently connected.";
-        throw new Error(`No plugin connected for fileKey "${fileKey}".${hint}`);
+        const unsavedNote = available.some((f) => f.fileKey.startsWith("unsaved-"))
+          ? ` Note: local/dev plugins cannot read Figma's URL fileKey and register under an "unsaved-*" session key; pass that session fileKey from list_files or omit fileKey when only one file is connected.`
+          : "";
+        throw new Error(`No plugin connected for fileKey "${fileKey}".${hint}${unsavedNote}`);
       }
       return entry.ws;
     }

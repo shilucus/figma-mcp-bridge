@@ -2022,7 +2022,9 @@ export const toolInputSchemas = {
       .int()
       .min(0)
       .optional()
-      .describe("Maximum traversal depth inside deduplicated componentDefs (default min(depth, 1))."),
+      .describe(
+        "Maximum traversal depth inside deduplicated componentDefs (defaults to each instance's remaining depth budget from depth; instance overrides always traverse the full remaining depth)."
+      ),
     includeHidden: z
       .boolean()
       .optional()
@@ -2041,7 +2043,7 @@ export const toolInputSchemas = {
       .boolean()
       .optional()
       .describe(
-        "When true, extracts repeated fills/strokes arrays into a top-level globalVars.styles map referenced by short ids (s1, s2, ...) across context and componentDefs."
+        "When true, extracts repeated fills, strokes, effects, autoLayout, padding, and constraints into a top-level globalVars.styles map referenced by short ids (s1, s2, ...) across context, componentDefs, and overrides."
       ),
     dedupeComponents: z
       .boolean()
