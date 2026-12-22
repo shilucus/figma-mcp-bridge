@@ -339,7 +339,8 @@ const extractInstanceOverrides = async (
   context: SerializeContext,
   options: SerializeOptions = {},
   remainingDepth = 1,
-  ensureCompDef?: (comp: ComponentNode, depthLimit: number) => Promise<void>
+  ensureCompDef?: (comp: ComponentNode, depthLimit: number) => Promise<void>,
+  compDefDepthBudget?: number
 ): Promise<InstanceOverride[]> => {
   const overrides: InstanceOverride[] = [];
   if (
@@ -350,6 +351,8 @@ const extractInstanceOverrides = async (
   ) {
     return overrides;
   }
+  const nextCompDefBudget =
+    compDefDepthBudget !== undefined ? Math.max(0, compDefDepthBudget - 1) : undefined;
 
   const compChildrenById = new Map<string, SceneNode>();
   for (const compChild of componentNode.children) {
@@ -495,8 +498,38 @@ const extractInstanceOverrides = async (
           : Promise.resolve(null),
       ]);
       const swapped = (nestedMain?.id ?? null) !== (compMain?.id ?? null);
+      const instCompProps = safeReadComponentProperties(instChild);
+      const compCompProps =
+        !swapped && compChild.type === "INSTANCE"
+          ? safeReadComponentProperties(compChild)
+          : undefined;
+      if (instCompProps.componentPropertiesError) {
+        if (instCompProps.componentPropertiesError !== compCompProps?.componentPropertiesError) {
+          delta.componentPropertiesError = instCompProps.componentPropertiesError;
+        }
+      } else if (instCompProps.componentProperties) {
+        if (swapped) {
+          if (Object.keys(instCompProps.componentProperties).length > 0) {
+            delta.componentProperties = instCompProps.componentProperties;
+          }
+        } else {
+          const diffProps: NonNullable<SerializedNode["componentProperties"]> = {};
+          for (const [propKey, propVal] of Object.entries(instCompProps.componentProperties)) {
+            if (JSON.stringify(propVal) !== JSON.stringify(compCompProps?.componentProperties?.[propKey])) {
+              diffProps[propKey] = propVal;
+            }
+          }
+          if (Object.keys(diffProps).length > 0) {
+            delta.componentProperties = diffProps;
+          }
+        }
+      }
       if (swapped && nestedMain && ensureCompDef) {
-        await ensureCompDef(nestedMain, Math.min(remainingDepth, 1));
+        const nestedBudget = compDefDepthBudget ?? remainingDepth;
+        await ensureCompDef(
+          nestedMain,
+          Math.max(0, Math.min(nestedBudget - 1, remainingDepth - 1))
+        );
       }
       if (swapped || Object.keys(delta).length > 0) {
         overrides.push({
@@ -507,20 +540,22 @@ const extractInstanceOverrides = async (
           ...delta,
         });
       }
-      if (!swapped) {
-        const baseline =
-          "children" in compChild && compChild.children.length > 0 ? compChild : nestedMain;
-        overrides.push(
-          ...(await extractInstanceOverrides(
-            instChild,
-            baseline,
-            context,
-            options,
-            remainingDepth - 1,
-            ensureCompDef
-          ))
-        );
-      }
+      const baseline = swapped
+        ? nestedMain
+        : "children" in compChild && compChild.children.length > 0
+          ? compChild
+          : nestedMain;
+      overrides.push(
+        ...(await extractInstanceOverrides(
+          instChild,
+          baseline,
+          context,
+          options,
+          remainingDepth - 1,
+          ensureCompDef,
+          nextCompDefBudget
+        ))
+      );
       continue;
     }
 
@@ -535,7 +570,8 @@ const extractInstanceOverrides = async (
           context,
           options,
           remainingDepth - 1,
-          ensureCompDef
+          ensureCompDef,
+          nextCompDefBudget
         ))
       );
     }
@@ -555,7 +591,7 @@ export const dedupeDesignContextComponents = async (
   maxDepth: number,
   context: SerializeContext,
   options: SerializeOptions = {},
-  componentDepth = Math.min(maxDepth, 1)
+  componentDepth?: number
 ): Promise<{
   nodes: SerializedNode[];
   componentDefs: Record<string, SerializedNode>;
@@ -563,7 +599,6 @@ export const dedupeDesignContextComponents = async (
   const componentDefs = new Map<string, SerializedNode>();
   const serializedDepthByCompId = new Map<string, number>();
   const inFlightCompDepth = new Map<string, number>();
-  const clampedCompDepth = Math.max(0, Math.floor(componentDepth));
   const mainCompByInstId = new Map<string, ComponentNode | null>();
   const compUseCounts = new Map<string, number>();
 
@@ -619,7 +654,7 @@ export const dedupeDesignContextComponents = async (
       if (node.type === "INSTANCE") {
         const nestedMain = await getMainCached(node);
         if (nestedMain) {
-          await ensureComponentDef(nestedMain, Math.min(clamped, 1));
+          await ensureComponentDef(nestedMain, Math.max(0, remaining));
         }
         return;
       }
@@ -647,7 +682,11 @@ export const dedupeDesignContextComponents = async (
         return serializeWithDepth(node, remainingDepth, context, options);
       }
 
-      await ensureComponentDef(mainComponent, clampedCompDepth);
+      const effectiveCompDepth =
+        componentDepth !== undefined
+          ? Math.max(0, Math.floor(componentDepth))
+          : Math.max(0, remainingDepth);
+      await ensureComponentDef(mainComponent, effectiveCompDepth);
       const styles = await serializeNodeStyles(node, context, options);
       const annotations = readNodeAnnotations(node);
       const compact: CompactInstanceNode = {
@@ -665,8 +704,9 @@ export const dedupeDesignContextComponents = async (
         mainComponent,
         context,
         options,
-        clampedCompDepth,
-        ensureComponentDef
+        Math.max(0, remainingDepth),
+        ensureComponentDef,
+        effectiveCompDepth
       );
       if (overrides.length > 0) {
         compact.overrides = overrides;

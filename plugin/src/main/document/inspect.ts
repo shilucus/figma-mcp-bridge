@@ -1,5 +1,6 @@
 import { requirePrototypes } from "../figma/editor";
-import { ensureOwningPageLoaded } from "../figma/lookup";
+import { getFileKey } from "../figma/fileKey";
+import { ensureOwningPageLoaded, findNodeByIdAsync } from "../figma/lookup";
 import { scanPrototype } from "../prototype/reader";
 import type { OperationInput } from "../registry";
 import { dedupeDesignContextComponents, deduplicateStyles } from "./dedupe";
@@ -14,6 +15,32 @@ import {
 /** Default depth cap applied when `get_node` targets a container with >100 direct children. */
 const LARGE_NODE_CHILD_THRESHOLD = 100;
 
+const hasTruncatedNode = (value: unknown): boolean => {
+  if (typeof value !== "object" || value === null) return false;
+  if (
+    "childCount" in value &&
+    typeof value.childCount === "number" &&
+    value.childCount > 0 &&
+    !("children" in value && value.children)
+  ) {
+    return true;
+  }
+  if ("children" in value && Array.isArray(value.children)) {
+    if (value.children.some(hasTruncatedNode)) return true;
+  }
+  if ("overrides" in value && Array.isArray(value.overrides)) {
+    if (value.overrides.some(hasTruncatedNode)) return true;
+  }
+  return false;
+};
+
+const hasTruncatedNodes = (
+  contextNodes: readonly SerializedNode[],
+  componentDefs?: Record<string, SerializedNode>
+): boolean =>
+  contextNodes.some(hasTruncatedNode) ||
+  (componentDefs !== undefined && Object.values(componentDefs).some(hasTruncatedNode));
+
 const findOwningPage = (node: BaseNode): { id: string; name: string } | undefined => {
   for (let current: BaseNode | null = node; current; current = current.parent) {
     if (current.type === "PAGE") {
@@ -26,7 +53,7 @@ const findOwningPage = (node: BaseNode): { id: string; name: string } | undefine
 export const getDocument = async ({ params }: OperationInput<"get_document">) => {
   let targetPage: PageNode = figma.currentPage;
   if (params.pageId !== undefined) {
-    const found = await figma.getNodeByIdAsync(params.pageId);
+    const found = await findNodeByIdAsync(params.pageId);
     if (!found) {
       throw new Error(`Page not found: ${params.pageId}`);
     }
@@ -53,10 +80,22 @@ export const getNode = async ({ nodeIds, params }: OperationInput<"get_node">) =
     compact: params.compact === true,
     includeTextSegments: params.includeTextSegments === true,
   };
+  if (params.includePrototype) {
+    requirePrototypes("get_node includePrototype");
+  }
   const context = createSerializeContext();
 
-  const serializeOne = async (nodeId: string): Promise<SerializedNode | null> => {
-    const node = await figma.getNodeByIdAsync(nodeId);
+  const serializeOne = async (
+    nodeId: string,
+    catchLookupErrors = false
+  ): Promise<SerializedNode | null> => {
+    let node: BaseNode | null;
+    try {
+      node = await findNodeByIdAsync(nodeId);
+    } catch (err) {
+      if (catchLookupErrors) return null;
+      throw err;
+    }
     if (!node || node.type === "DOCUMENT") {
       return null;
     }
@@ -74,7 +113,6 @@ export const getNode = async ({ nodeIds, params }: OperationInput<"get_node">) =
     if (!params.includePrototype) {
       return data;
     }
-    requirePrototypes("get_node includePrototype");
     return { ...data, prototype: await scanPrototype(node) } as SerializedNode;
   };
 
@@ -87,7 +125,7 @@ export const getNode = async ({ nodeIds, params }: OperationInput<"get_node">) =
   }
 
   const results = await Promise.all(
-    nodeIds.map(async (id) => ({ id, data: await serializeOne(id) }))
+    nodeIds.map(async (id) => ({ id, data: await serializeOne(id, true) }))
   );
   const nodes: SerializedNode[] = [];
   const missing: string[] = [];
@@ -112,7 +150,6 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
   const includeTextSegments = params.includeTextSegments ?? "auto";
   const useDedupeComponents = params.dedupeComponents === true;
   const useDedupeStyles = params.dedupeStyles === true;
-  const componentDepth = params.componentDepth ?? Math.min(depth, 1);
   const options: SerializeOptions = { includeHidden, compact, includeTextSegments };
 
   const targetNodeId = nodeIds?.[0];
@@ -121,7 +158,7 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
   const selection = figma.currentPage.selection;
 
   if (targetNodeId) {
-    const target = await figma.getNodeByIdAsync(targetNodeId);
+    const target = await findNodeByIdAsync(targetNodeId);
     if (!target || target.type === "DOCUMENT") {
       throw new Error(`Node not found: ${targetNodeId}`);
     }
@@ -143,7 +180,7 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
       depth,
       context,
       options,
-      componentDepth
+      params.componentDepth
     );
     contextNodes = deduped.nodes;
     if (Object.keys(deduped.componentDefs).length > 0) {
@@ -163,7 +200,10 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
     globalVars = styleDeduped.globalVars;
   }
 
+  const truncated = hasTruncatedNodes(contextNodes, componentDefs);
+
   return {
+    fileKey: getFileKey(),
     fileName: figma.root.name,
     currentPage: {
       id: figma.currentPage.id,
@@ -175,5 +215,6 @@ export const getDesignContext = async ({ nodeIds, params }: OperationInput<"get_
     context: contextNodes,
     ...(componentDefs ? { componentDefs } : {}),
     ...(globalVars ? { globalVars } : {}),
+    ...(truncated ? { truncated: true } : {}),
   };
 };
