@@ -1,6 +1,7 @@
 import type { PluginMessage, UiMessage } from "../shared/protocol";
 import { dispatch } from "./dispatch";
 import { getFileKey } from "./figma/fileKey";
+import { jumpToNode } from "./session/jumpToNode";
 
 const sendStatus = () => {
   figma.ui.postMessage({
@@ -14,7 +15,7 @@ const sendStatus = () => {
 };
 
 const UI_WIDTH = 320;
-const UI_EXPANDED_HEIGHT = 180;
+const UI_EXPANDED_HEIGHT = 234;
 /** Just the status bar: the collapsed ("minimized") window. */
 const UI_COLLAPSED_HEIGHT = 36;
 const UI_COLLAPSED_KEY = "ui-collapsed";
@@ -72,6 +73,19 @@ figma.ui.onmessage = async (message: UiMessage) => {
     figma.clientStorage.setAsync(UI_COLLAPSED_KEY, uiCollapsed).catch(() => {
       // Persisting the preference is best-effort; the window is already resized.
     });
+    return;
+  }
+
+  if (message.type === "jump-to-node") {
+    try {
+      await jumpToNode(message.nodeId);
+      figma.ui.postMessage({ type: "jump-result" } satisfies PluginMessage);
+    } catch (err) {
+      figma.ui.postMessage({
+        type: "jump-result",
+        error: err instanceof Error ? err.message : "Unable to jump to this node.",
+      } satisfies PluginMessage);
+    }
     return;
   }
 
