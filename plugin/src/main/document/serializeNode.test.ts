@@ -194,7 +194,9 @@ describe("serializeNode", () => {
     const serialized = await serializeOnPage(brokenInstance);
     expect(serialized?.mainComponentId).toBe("6:0");
     expect(serialized?.componentProperties).toBeUndefined();
-    expect(serialized?.componentPropertiesError).toContain("Component set for node has existing errors");
+    expect(serialized?.componentPropertiesError).toContain(
+      "Component set for node has existing errors"
+    );
   });
 
   test("strips default style fields and resolves style names in compact mode", async () => {
@@ -234,11 +236,48 @@ describe("serializeNode", () => {
           id === "S:fill1" ? { id, name: "Surface/Default" } : null,
       },
     });
-    const node = (await serializeNode(figma.currentPage, undefined, { compact: true })).children?.[0];
+    const node = (await serializeNode(figma.currentPage, undefined, { compact: true }))
+      .children?.[0];
     expect(node?.bounds).toEqual({ x: 10.12, y: 20.57, width: 100, height: 41 });
     expect(node?.styles).toEqual({
       fillStyleName: "Surface/Default",
       layoutSizingHorizontal: "FILL",
+    });
+
+    // Unresolved style IDs remain in compact mode; non-compact retains both ID and resolved name.
+    Object.assign(globalThis, {
+      figma: {
+        currentPage: {
+          id: "0:1",
+          name: "Page 1",
+          type: "PAGE",
+          children: [
+            {
+              id: "7:2",
+              name: "Links",
+              type: "FRAME",
+              visible: true,
+              fillStyleId: "S:resolved",
+              strokeStyleId: "S:missing",
+              children: [],
+            },
+          ],
+        },
+        getStyleByIdAsync: async (id: string) =>
+          id === "S:resolved" ? { id, name: "Surface/Primary" } : null,
+      },
+    });
+    const compactLinks = (await serializeNode(figma.currentPage, undefined, { compact: true }))
+      .children?.[0];
+    expect(compactLinks?.styles).toEqual({
+      fillStyleName: "Surface/Primary",
+      strokeStyleId: "S:missing",
+    });
+    const fullLinks = (await serializeNode(figma.currentPage)).children?.[0];
+    expect(fullLinks?.styles).toMatchObject({
+      fillStyleId: "S:resolved",
+      fillStyleName: "Surface/Primary",
+      strokeStyleId: "S:missing",
     });
   });
 
@@ -387,8 +426,9 @@ describe("serializeNode", () => {
       getStyledTextSegments: () => [],
     };
     installPage([mixedNode, plainNode]);
-    const children = (await serializeNode(figma.currentPage, undefined, { includeTextSegments: "auto" }))
-      .children ?? [];
+    const children =
+      (await serializeNode(figma.currentPage, undefined, { includeTextSegments: "auto" }))
+        .children ?? [];
     expect(children[0].textSegments?.length).toBe(1);
     expect(children[1].textSegments).toBeUndefined();
   });
@@ -443,7 +483,8 @@ describe("serializeNode", () => {
       paragraphSpacing: 6.500000476837158,
     };
     installPage([gridFrame, danglingStrokeNode, richText]);
-    const children = (await serializeNode(figma.currentPage, undefined, { compact: true })).children ?? [];
+    const children =
+      (await serializeNode(figma.currentPage, undefined, { compact: true })).children ?? [];
     expect(children[0].styles).toMatchObject({
       isMask: true,
       maskType: "ALPHA",

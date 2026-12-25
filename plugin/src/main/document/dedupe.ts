@@ -165,8 +165,7 @@ export const deduplicateStyles = (
       ? node.children.map(replaceWalk)
       : undefined;
     const childrenChanged =
-      updatedChildren !== undefined &&
-      updatedChildren.some((c, idx) => c !== node.children![idx]);
+      updatedChildren !== undefined && updatedChildren.some((c, idx) => c !== node.children![idx]);
 
     if (updatedStyles === node.styles && !childrenChanged && !overridesChanged) {
       return node;
@@ -182,9 +181,7 @@ export const deduplicateStyles = (
   };
 
   const updatedDefs = componentDefs
-    ? Object.fromEntries(
-        Object.entries(componentDefs).map(([id, def]) => [id, replaceWalk(def)])
-      )
+    ? Object.fromEntries(Object.entries(componentDefs).map(([id, def]) => [id, replaceWalk(def)]))
     : undefined;
 
   return {
@@ -284,11 +281,20 @@ const readBounds = (node: SerializableNode) => {
   return undefined;
 };
 
+const CONTAINER_BLEND_MODE_TYPES = new Set<string>([
+  "FRAME",
+  "INSTANCE",
+  "GROUP",
+  "COMPONENT",
+  "COMPONENT_SET",
+  "SECTION",
+]);
+
 const DEFAULT_STYLE_VALUES: Record<string, unknown> = {
-  opacity: 1,
   blendMode: "NORMAL",
   clipsContent: false,
   isMask: false,
+  constraints: { horizontal: "MIN", vertical: "MIN" },
   layoutSizingHorizontal: "FIXED",
   layoutSizingVertical: "FIXED",
   layoutGrow: 0,
@@ -297,6 +303,8 @@ const DEFAULT_STYLE_VALUES: Record<string, unknown> = {
   strokesIncludedInLayout: false,
   overflowDirection: "NONE",
   textDecoration: "NONE",
+  lineHeight: { unit: "AUTO" },
+  letterSpacing: { value: 0, unit: "PIXELS" },
   textCase: "ORIGINAL",
   textTruncation: "DISABLED",
   paragraphSpacing: 0,
@@ -307,18 +315,23 @@ const DEFAULT_STYLE_VALUES: Record<string, unknown> = {
 
 const diffExtraStyles = (
   instStyles: Record<string, unknown> | undefined,
-  compStyles: Record<string, unknown> | undefined
+  compStyles: Record<string, unknown> | undefined,
+  nodeType?: string
 ): Record<string, unknown> | undefined => {
   if (!instStyles && !compStyles) return undefined;
   const delta: Record<string, unknown> = {};
   for (const key of EXTRA_OVERRIDE_STYLE_KEYS) {
     const rawInstVal = instStyles?.[key];
     const compVal = compStyles?.[key];
+    const defaultVal =
+      key === "blendMode" && nodeType && CONTAINER_BLEND_MODE_TYPES.has(nodeType)
+        ? "PASS_THROUGH"
+        : DEFAULT_STYLE_VALUES[key];
     const instVal =
       rawInstVal !== undefined
         ? rawInstVal
         : compVal !== undefined && key in DEFAULT_STYLE_VALUES
-          ? DEFAULT_STYLE_VALUES[key]
+          ? defaultVal
           : undefined;
     if (instVal === undefined) continue;
     if (JSON.stringify(instVal) !== JSON.stringify(compVal)) {
@@ -407,10 +420,18 @@ const extractInstanceOverrides = async (
     if (instAnnotations) {
       delta.annotations = instAnnotations;
     }
-    if ("visible" in instChild && "visible" in compChild && instChild.visible !== compChild.visible) {
+    if (
+      "visible" in instChild &&
+      "visible" in compChild &&
+      instChild.visible !== compChild.visible
+    ) {
       delta.visible = instChild.visible;
     }
-    if ("opacity" in instChild && "opacity" in compChild && instChild.opacity !== compChild.opacity) {
+    if (
+      "opacity" in instChild &&
+      "opacity" in compChild &&
+      roundNumber(instChild.opacity, 4) !== roundNumber(compChild.opacity, 4)
+    ) {
       delta.opacity = roundNumber(instChild.opacity, 4);
     }
     if (
@@ -461,7 +482,8 @@ const extractInstanceOverrides = async (
       ]);
       const extraStyles = diffExtraStyles(
         instSerialized.styles as Record<string, unknown> | undefined,
-        compSerialized.styles as Record<string, unknown> | undefined
+        compSerialized.styles as Record<string, unknown> | undefined,
+        instChild.type
       );
       if (extraStyles) {
         delta.styles = extraStyles as SerializedNode["styles"];
@@ -484,7 +506,8 @@ const extractInstanceOverrides = async (
     ]);
     const extraStyles = diffExtraStyles(
       instStyles as Record<string, unknown>,
-      compStyles as Record<string, unknown>
+      compStyles as Record<string, unknown>,
+      instChild.type
     );
     if (extraStyles) {
       delta.styles = extraStyles as SerializedNode["styles"];
@@ -515,7 +538,10 @@ const extractInstanceOverrides = async (
         } else {
           const diffProps: NonNullable<SerializedNode["componentProperties"]> = {};
           for (const [propKey, propVal] of Object.entries(instCompProps.componentProperties)) {
-            if (JSON.stringify(propVal) !== JSON.stringify(compCompProps?.componentProperties?.[propKey])) {
+            if (
+              JSON.stringify(propVal) !==
+              JSON.stringify(compCompProps?.componentProperties?.[propKey])
+            ) {
               diffProps[propKey] = propVal;
             }
           }
@@ -628,10 +654,7 @@ export const dedupeDesignContextComponents = async (
 
   await Promise.all(rootNodes.map((node) => countUsage(node, maxDepth)));
 
-  const ensureComponentDef = async (
-    comp: ComponentNode,
-    depthLimit: number
-  ): Promise<void> => {
+  const ensureComponentDef = async (comp: ComponentNode, depthLimit: number): Promise<void> => {
     const clamped = Math.max(0, Math.floor(depthLimit));
     const doneDepth = serializedDepthByCompId.get(comp.id) ?? -1;
     const activeDepth = inFlightCompDepth.get(comp.id) ?? -1;
@@ -646,10 +669,7 @@ export const dedupeDesignContextComponents = async (
 
     if (clamped <= 0 || !("children" in comp)) return;
 
-    const collectNestedMains = async (
-      node: SceneNode,
-      remaining: number
-    ): Promise<void> => {
+    const collectNestedMains = async (node: SceneNode, remaining: number): Promise<void> => {
       if (remaining < 0) return;
       if (node.type === "INSTANCE") {
         const nestedMain = await getMainCached(node);
@@ -671,10 +691,7 @@ export const dedupeDesignContextComponents = async (
     await Promise.all(children.map((child) => collectNestedMains(child, clamped - 1)));
   };
 
-  const walk = async (
-    node: SerializableNode,
-    remainingDepth: number
-  ): Promise<SerializedNode> => {
+  const walk = async (node: SerializableNode, remainingDepth: number): Promise<SerializedNode> => {
     if (node.type === "INSTANCE") {
       const mainComponent = await getMainCached(node);
       const useCount = mainComponent ? (compUseCounts.get(mainComponent.id) ?? 0) : 0;

@@ -206,9 +206,17 @@ const findFallbackReaction = (
   reactionIndex: number
 ): Reaction | undefined => {
   if (!mainReactions || !trigger) return undefined;
+  const triggerKey = JSON.stringify(trigger);
   const atIndex = mainReactions[reactionIndex];
-  if (atIndex?.trigger?.type === trigger.type) return atIndex;
-  return mainReactions.find((candidate) => candidate.trigger?.type === trigger.type);
+  if (atIndex?.trigger && JSON.stringify(atIndex.trigger) === triggerKey) {
+    return atIndex;
+  }
+  const exactMatch = mainReactions.find(
+    (candidate) => candidate.trigger && JSON.stringify(candidate.trigger) === triggerKey
+  );
+  if (exactMatch) return exactMatch;
+  const sameType = mainReactions.filter((candidate) => candidate.trigger?.type === trigger.type);
+  return sameType.length === 1 ? sameType[0] : undefined;
 };
 
 /** Resolves IDs once per request, however many reactions reference them. */
@@ -371,10 +379,7 @@ class PrototypeReader {
     );
   }
 
-  private async resolveAction(
-    action: Action,
-    fallbackAction?: Action
-  ): Promise<ResolvedAction> {
+  private async resolveAction(action: Action, fallbackAction?: Action): Promise<ResolvedAction> {
     switch (action.type) {
       case "NODE": {
         const destinationId =

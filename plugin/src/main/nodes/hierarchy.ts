@@ -6,10 +6,10 @@ export const reparentNodes = async ({ nodeIds, params }: OperationInput<"reparen
     throw new Error("nodeIds is required for reparent_nodes");
   }
   const parent = await getParentNodeById(params.parentId);
+  const nodes = await Promise.all(nodeIds.map((nodeId) => getSceneNodeById(nodeId)));
   const moved = [];
 
-  for (const nodeId of nodeIds) {
-    const node = await getSceneNodeById(nodeId);
+  for (const node of nodes) {
     parent.appendChild(node);
     moved.push({
       nodeId: node.id,
@@ -81,49 +81,95 @@ export const ungroupNode = async ({ nodeIds }: OperationInput<"ungroup_node">) =
   };
 };
 
+const isReorderableParent = (node: BaseNode | null): node is BaseNode & ChildrenMixin =>
+  node !== null && "children" in node && "insertChild" in node;
+
 /** Reorders one or more nodes within their current parent container's layer stack. */
 export const reorderNodes = async ({ nodeIds, params }: OperationInput<"reorder_nodes">) => {
   if (nodeIds.length === 0) {
     throw new Error("nodeIds is required for reorder_nodes");
   }
   const nodes = await Promise.all(nodeIds.map((id) => getSceneNodeById(id)));
-  const results: Array<{
-    nodeId: string;
-    nodeName: string;
+  const seenIds = new Set<string>();
+  const uniqueNodes: Array<{
+    node: SceneNode;
+    parent: BaseNode & ChildrenMixin;
     previousIndex: number;
-    index: number;
   }> = [];
+  const groups = new Map<
+    BaseNode & ChildrenMixin,
+    Array<{ node: SceneNode; previousIndex: number }>
+  >();
 
+  // Validate every target and parent before mutating any layer order.
   for (const node of nodes) {
+    if (seenIds.has(node.id)) continue;
+    seenIds.add(node.id);
     const parent = node.parent;
-    if (!parent || !("children" in parent) || !("insertChild" in parent)) {
+    if (!isReorderableParent(parent)) {
       throw new Error(`Node ${node.id} has no reorderable parent`);
     }
-    const siblings = parent.children;
-    const previousIndex = siblings.indexOf(node);
-    let newIndex = previousIndex;
-    switch (params.order) {
-      case "bringToFront":
-        newIndex = siblings.length - 1;
-        break;
-      case "sendToBack":
-        newIndex = 0;
-        break;
-      case "bringForward":
-        newIndex = Math.min(previousIndex + 1, siblings.length - 1);
-        break;
-      case "sendBackward":
-        newIndex = Math.max(previousIndex - 1, 0);
-        break;
+    const previousIndex = parent.children.indexOf(node);
+    if (previousIndex === -1) {
+      throw new Error(`Node ${node.id} is not a child of its parent`);
     }
-    parent.insertChild(newIndex, node);
-    results.push({
-      nodeId: node.id,
-      nodeName: node.name,
-      previousIndex,
-      index: newIndex,
-    });
+    const entry = { node, previousIndex };
+    uniqueNodes.push({ ...entry, parent });
+    const list = groups.get(parent) ?? [];
+    list.push(entry);
+    groups.set(parent, list);
   }
+
+  for (const [parent, entries] of groups) {
+    switch (params.order) {
+      case "bringToFront": {
+        entries.sort((a, b) => a.previousIndex - b.previousIndex);
+        const lastIndex = parent.children.length - 1;
+        for (const { node } of entries) {
+          parent.insertChild(lastIndex, node);
+        }
+        break;
+      }
+      case "sendToBack": {
+        entries.sort((a, b) => b.previousIndex - a.previousIndex);
+        for (const { node } of entries) {
+          parent.insertChild(0, node);
+        }
+        break;
+      }
+      case "bringForward": {
+        entries.sort((a, b) => b.previousIndex - a.previousIndex);
+        let upperBound = parent.children.length - 1;
+        for (const { node, previousIndex } of entries) {
+          const targetIndex = Math.min(previousIndex + 1, upperBound);
+          if (targetIndex !== previousIndex) {
+            parent.insertChild(targetIndex, node);
+          }
+          upperBound = targetIndex - 1;
+        }
+        break;
+      }
+      case "sendBackward": {
+        entries.sort((a, b) => a.previousIndex - b.previousIndex);
+        let lowerBound = 0;
+        for (const { node, previousIndex } of entries) {
+          const targetIndex = Math.max(previousIndex - 1, lowerBound);
+          if (targetIndex !== previousIndex) {
+            parent.insertChild(targetIndex, node);
+          }
+          lowerBound = targetIndex + 1;
+        }
+        break;
+      }
+    }
+  }
+
+  const results = uniqueNodes.map(({ node, parent, previousIndex }) => ({
+    nodeId: node.id,
+    nodeName: node.name,
+    previousIndex,
+    index: parent.children.indexOf(node),
+  }));
 
   return {
     reorderedCount: results.length,

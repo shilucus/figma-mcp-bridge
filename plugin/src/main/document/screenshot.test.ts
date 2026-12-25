@@ -130,4 +130,85 @@ describe("getScreenshot", () => {
     expect(batch.exports[0].nodeId).toBe("2:1");
     expect(batch.missing).toEqual(["9:8"]);
   });
+
+  test("isolates per-node exportAsync failures in batch mode and throws on single node", async () => {
+    const okNode = makeSceneNode("3:1", "Ok", makePng(10, 10), 10, 10);
+    const badNode = {
+      id: "3:2",
+      name: "Broken",
+      type: "FRAME",
+      width: 10,
+      height: 10,
+      exportAsync: async () => {
+        throw new Error("render timeout");
+      },
+    };
+    const lookup = new Map<string, unknown>([
+      ["3:1", okNode],
+      ["3:2", badNode],
+    ]);
+    installFigma(async (id) => lookup.get(id) ?? null);
+
+    await expect(getScreenshot({ nodeIds: ["3:2"], params: {} })).rejects.toThrow(
+      'get_screenshot failed to export "Broken" (3:2): render timeout'
+    );
+
+    const batch = await getScreenshot({ nodeIds: ["3:1", "3:2"], params: {} });
+    expect(batch.exports.map((e) => e.nodeId)).toEqual(["3:1"]);
+    expect(batch.failed).toEqual([{ nodeId: "3:2", nodeName: "Broken", error: "render timeout" }]);
+    expect(batch.missing).toBeUndefined();
+  });
+
+  test("bounds batch exportAsync concurrency to 2 and preserves order", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const png = makePng(8, 8);
+    const makeSlowNode = (id: string, delayMs: number) => ({
+      id,
+      name: id,
+      type: "FRAME",
+      width: 8,
+      height: 8,
+      exportAsync: async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        active--;
+        return png;
+      },
+    });
+    const nodes = new Map<string, unknown>([
+      ["4:1", makeSlowNode("4:1", 15)],
+      ["4:2", makeSlowNode("4:2", 5)],
+      ["4:3", makeSlowNode("4:3", 10)],
+      ["4:4", makeSlowNode("4:4", 5)],
+    ]);
+    installFigma(async (id) => nodes.get(id) ?? null);
+
+    const batch = await getScreenshot({ nodeIds: ["4:1", "4:2", "4:3", "4:4"], params: {} });
+    expect(maxActive).toBeLessThanOrEqual(2);
+    expect(batch.exports.map((e) => e.nodeId)).toEqual(["4:1", "4:2", "4:3", "4:4"]);
+  });
+
+  test("reports PAGE nodes in failed rather than missing for mixed batches", async () => {
+    const frame = makeSceneNode("5:1", "Hero", makePng(10, 10), 10, 10);
+    const page = { id: "0:5", name: "Cover", type: "PAGE", children: [] };
+    const nodes = new Map<string, unknown>([
+      ["5:1", frame],
+      ["0:5", page],
+    ]);
+    installFigma(async (id) => nodes.get(id) ?? null);
+
+    const batch = await getScreenshot({ nodeIds: ["5:1", "0:5", "9:9"], params: {} });
+    expect(batch.exports.map((e) => e.nodeId)).toEqual(["5:1"]);
+    expect(batch.missing).toEqual(["9:9"]);
+    expect(batch.failed).toEqual([
+      {
+        nodeId: "0:5",
+        nodeName: "Cover",
+        error:
+          'get_screenshot requires SceneNode(s) (e.g. FRAME, SECTION, INSTANCE), got PAGE "Cover" (0:5).',
+      },
+    ]);
+  });
 });

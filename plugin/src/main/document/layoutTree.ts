@@ -1,5 +1,5 @@
 import { getFileKey } from "../figma/fileKey";
-import { findNodeByIdAsync } from "../figma/lookup";
+import { ensureOwningPageLoaded, findNodeByIdAsync } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 import { roundNumber } from "./serializeNode";
 
@@ -42,6 +42,7 @@ async function readLayoutTree(rootId: string, maxNodes = 2000, includeHidden = f
   if (!root || root.type === "DOCUMENT") {
     throw new Error(`Node not found: ${rootId}`);
   }
+  await ensureOwningPageLoaded(root);
   if (root.type === "PAGE") {
     const sampleChildren = root.children
       .slice(0, 10)

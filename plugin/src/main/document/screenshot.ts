@@ -3,6 +3,25 @@ import type { OperationInput } from "../registry";
 import { roundNumber } from "./serializeNode";
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const MAX_EXPORT_CONCURRENCY = 2;
+
+type ExportedScreenshot = {
+  nodeId: string;
+  nodeName: string;
+  format: string;
+  base64: string;
+  svg?: string;
+  width: number;
+  height: number;
+  pixelWidth?: number;
+  pixelHeight?: number;
+};
+
+type FailedScreenshot = {
+  nodeId: string;
+  nodeName: string;
+  error: string;
+};
 
 const readUint32BE = (bytes: Uint8Array, offset: number): number =>
   ((bytes[offset] << 24) |
@@ -18,12 +37,7 @@ const readPngDimensions = (
   for (let i = 0; i < PNG_SIGNATURE.length; i++) {
     if (bytes[i] !== PNG_SIGNATURE[i]) return null;
   }
-  if (
-    bytes[12] !== 0x49 ||
-    bytes[13] !== 0x48 ||
-    bytes[14] !== 0x44 ||
-    bytes[15] !== 0x52
-  ) {
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
     return null;
   }
   const pixelWidth = readUint32BE(bytes, 16);
@@ -110,9 +124,10 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
 
   let targetNodes: SceneNode[];
   const missing: string[] = [];
+  const failed: FailedScreenshot[] = [];
   const nonExportablePages: PageNode[] = [];
+  const isBatch = nodeIds.length > 1;
   if (nodeIds.length > 0) {
-    const isBatch = nodeIds.length > 1;
     const resolved = await Promise.all(
       nodeIds.map(async (id) => {
         try {
@@ -127,10 +142,18 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
     for (const entry of resolved) {
       if (isSceneNode(entry.node)) {
         targetNodes.push(entry.node);
-      } else {
-        if (entry.node?.type === "PAGE") {
-          nonExportablePages.push(entry.node);
+      } else if (entry.node?.type === "PAGE") {
+        nonExportablePages.push(entry.node);
+        if (isBatch) {
+          failed.push({
+            nodeId: entry.node.id,
+            nodeName: entry.node.name,
+            error: `get_screenshot requires SceneNode(s) (e.g. FRAME, SECTION, INSTANCE), got PAGE "${entry.node.name}" (${entry.node.id}).`,
+          });
+        } else {
+          missing.push(entry.id);
         }
+      } else {
         missing.push(entry.id);
       }
     }
@@ -148,9 +171,7 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
         .slice(0, 10)
         .map((child) => `${child.id} (${child.name})`)
         .join(", ");
-      const otherMissing = missing.filter(
-        (id) => !nonExportablePages.some((p) => p.id === id)
-      );
+      const otherMissing = missing.filter((id) => !nonExportablePages.some((p) => p.id === id));
       throw new Error(
         `get_screenshot requires SceneNode(s) (e.g. FRAME, SECTION, INSTANCE), got PAGE "${page.name}" (${page.id}).${
           sampleChildren ? ` Available top-level children: ${sampleChildren}` : ""
@@ -163,45 +184,65 @@ export const getScreenshot = async ({ nodeIds, params }: OperationInput<"get_scr
     throw new Error("No nodes to export. Select nodes or provide nodeId or nodeIds.");
   }
 
-  const exports = await Promise.all(
-    targetNodes.map(async (node) => {
-      const commonSettings = clip ? { contentsOnly: true, useAbsoluteBounds: true } : {};
-      const settings: ExportSettings =
-        format === "SVG"
-          ? { format: "SVG", ...commonSettings }
-          : format === "PDF"
-            ? { format: "PDF", ...commonSettings }
-            : format === "JPG"
-              ? {
-                  format: "JPG",
-                  constraint: { type: "SCALE", value: scale },
-                  ...commonSettings,
-                }
-              : {
-                  format: "PNG",
-                  constraint: { type: "SCALE", value: scale },
-                  ...commonSettings,
-                };
+  const exportOne = async (node: SceneNode): Promise<ExportedScreenshot> => {
+    const commonSettings = clip ? { contentsOnly: true, useAbsoluteBounds: true } : {};
+    const settings: ExportSettings =
+      format === "SVG"
+        ? { format: "SVG", ...commonSettings }
+        : format === "PDF"
+          ? { format: "PDF", ...commonSettings }
+          : format === "JPG"
+            ? {
+                format: "JPG",
+                constraint: { type: "SCALE", value: scale },
+                ...commonSettings,
+              }
+            : {
+                format: "PNG",
+                constraint: { type: "SCALE", value: scale },
+                ...commonSettings,
+              };
 
-      const bytes = await node.exportAsync(settings);
-      const base64 = figma.base64Encode(bytes);
-      const svg = format === "SVG" ? decodeUtf8(bytes) : undefined;
-      const pngDims = format === "PNG" ? readPngDimensions(bytes) : null;
-      return {
-        nodeId: node.id,
-        nodeName: node.name,
-        format,
-        base64,
-        ...(svg !== undefined ? { svg } : {}),
-        width: roundNumber(node.width, 2),
-        height: roundNumber(node.height, 2),
-        ...(pngDims ?? {}),
-      };
-    })
-  );
+    const bytes = await node.exportAsync(settings);
+    const base64 = figma.base64Encode(bytes);
+    const svg = format === "SVG" ? decodeUtf8(bytes) : undefined;
+    const pngDims = format === "PNG" ? readPngDimensions(bytes) : null;
+    return {
+      nodeId: node.id,
+      nodeName: node.name,
+      format,
+      base64,
+      ...(svg !== undefined ? { svg } : {}),
+      width: roundNumber(node.width, 2),
+      height: roundNumber(node.height, 2),
+      ...(pngDims ?? {}),
+    };
+  };
 
+  const exportResults: Array<ExportedScreenshot | null> = new Array(targetNodes.length).fill(null);
+  let nextIndex = 0;
+  const workerCount = Math.min(MAX_EXPORT_CONCURRENCY, targetNodes.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIndex < targetNodes.length) {
+      const index = nextIndex++;
+      const node = targetNodes[index];
+      try {
+        exportResults[index] = await exportOne(node);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        if (!isBatch) {
+          throw new Error(`get_screenshot failed to export "${node.name}" (${node.id}): ${detail}`);
+        }
+        failed.push({ nodeId: node.id, nodeName: node.name, error: detail });
+      }
+    }
+  });
+  await Promise.all(workers);
+
+  const exports = exportResults.filter((item): item is ExportedScreenshot => item !== null);
   return {
     exports,
     ...(missing.length > 0 ? { missing } : {}),
+    ...(failed.length > 0 ? { failed } : {}),
   };
 };

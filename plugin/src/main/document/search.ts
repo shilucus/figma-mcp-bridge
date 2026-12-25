@@ -1,8 +1,9 @@
-import { ensureOwningPageLoaded } from "../figma/lookup";
+import { ensureOwningPageLoaded, findNodeByIdAsync } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 import { roundNumber } from "./serializeNode";
 
 const DEFAULT_SEARCH_LIMIT = 50;
+const DEFAULT_MAX_VISITED = 20_000;
 const MAX_CHARACTERS_SNIPPET = 200;
 
 const readBounds = (node: SceneNode | PageNode) => {
@@ -37,7 +38,7 @@ const truncateText = (text: string): string =>
 /** Searches a page or subtree by case-insensitive name/text substring and/or node types. */
 export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_nodes">) => {
   const scopeId = nodeIds[0];
-  const root = scopeId ? await figma.getNodeByIdAsync(scopeId) : figma.currentPage;
+  const root = scopeId ? await findNodeByIdAsync(scopeId) : figma.currentPage;
   if (!root || root.type === "DOCUMENT") {
     throw new Error(scopeId ? `Node not found: ${scopeId}` : "Current page is unavailable");
   }
@@ -60,11 +61,19 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
     fontFamily?: string;
   }> = [];
   let truncated = false;
+  let visited = 0;
+  const stack: Array<SceneNode | PageNode> = [root];
 
-  const walk = (node: SceneNode | PageNode) => {
+  while (stack.length > 0) {
+    const node = stack.pop()!;
     if ("visible" in node && !includeHidden && node.visible === false) {
-      return;
+      continue;
     }
+    if (visited >= DEFAULT_MAX_VISITED) {
+      truncated = true;
+      break;
+    }
+    visited++;
 
     if (node !== root) {
       const textContent = readTextContent(node);
@@ -75,7 +84,7 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
       if ((nameMatches || textMatches) && typeMatches) {
         if (matches.length >= limit) {
           truncated = true;
-          return;
+          break;
         }
         const entry: (typeof matches)[number] = {
           id: node.id,
@@ -100,14 +109,12 @@ export const searchNodes = async ({ nodeIds, params }: OperationInput<"search_no
     }
 
     if ("children" in node) {
-      for (const child of node.children) {
-        walk(child);
-        if (truncated) return;
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push(node.children[i]);
       }
     }
-  };
+  }
 
-  walk(root);
   return {
     count: matches.length,
     truncated,
@@ -136,7 +143,7 @@ const buildScreenAndPath = (
 /** Reads Dev Mode / designer annotations under a node or the current page. */
 export const getAnnotations = async ({ nodeIds }: OperationInput<"get_annotations">) => {
   const scopeId = nodeIds[0];
-  const root = scopeId ? await figma.getNodeByIdAsync(scopeId) : figma.currentPage;
+  const root = scopeId ? await findNodeByIdAsync(scopeId) : figma.currentPage;
   if (!root || root.type === "DOCUMENT") {
     throw new Error(scopeId ? `Node not found: ${scopeId}` : "Current page is unavailable");
   }
@@ -151,8 +158,17 @@ export const getAnnotations = async ({ nodeIds }: OperationInput<"get_annotation
     bounds?: { x: number; y: number; width: number; height: number };
     annotations: readonly Annotation[];
   }> = [];
+  let truncated = false;
+  let visited = 0;
+  const stack: Array<SceneNode | PageNode> = [root];
 
-  const walk = (node: SceneNode | PageNode) => {
+  while (stack.length > 0) {
+    if (visited >= DEFAULT_MAX_VISITED) {
+      truncated = true;
+      break;
+    }
+    const node = stack.pop()!;
+    visited++;
     if ("annotations" in node && Array.isArray(node.annotations) && node.annotations.length > 0) {
       const { screen, path } = buildScreenAndPath(node);
       annotatedNodes.push({
@@ -166,15 +182,15 @@ export const getAnnotations = async ({ nodeIds }: OperationInput<"get_annotation
       });
     }
     if ("children" in node) {
-      for (const child of node.children) {
-        walk(child);
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push(node.children[i]);
       }
     }
-  };
+  }
 
-  walk(root);
   return {
     count: annotatedNodes.length,
+    truncated,
     annotatedNodes,
   };
 };

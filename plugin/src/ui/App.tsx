@@ -6,6 +6,8 @@ import type { PluginStatus, ServerRequest, UiMessage } from "../shared/protocol"
 // A custom endpoint must also be listed in manifest.json's
 // networkAccess.allowedDomains or Figma will block the connection.
 const WS_BASE_URL = import.meta.env.VITE_FIGMA_BRIDGE_WS || "ws://localhost:1994/ws";
+const RECONNECT_BASE_DELAY_MS = 1500;
+const RECONNECT_MAX_DELAY_MS = 15000;
 
 export default function App() {
   const [nodeId, setNodeId] = useState("");
@@ -20,6 +22,8 @@ export default function App() {
   });
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const fileNameRef = useRef(status.fileName);
 
   const statusLabel = useMemo(
     () => (connected ? "WebSocket Connected" : "Disconnected"),
@@ -86,11 +90,16 @@ export default function App() {
     });
   };
 
+  useEffect(() => {
+    fileNameRef.current = status.fileName;
+  }, [status.fileName]);
+
   // Connect/reconnect WebSocket when fileKey changes
   useEffect(() => {
     if (!status.fileKey) return;
 
     let disposed = false;
+    reconnectAttemptRef.current = 0;
 
     const connect = () => {
       if (disposed) return;
@@ -106,7 +115,7 @@ export default function App() {
 
       const params = new URLSearchParams({
         fileKey: status.fileKey,
-        fileName: status.fileName,
+        fileName: fileNameRef.current,
         pluginVersion: __PLUGIN_VERSION__,
       });
       const authToken = import.meta.env.VITE_FIGMA_BRIDGE_TOKEN;
@@ -118,6 +127,7 @@ export default function App() {
       socketRef.current = ws;
 
       ws.onopen = () => {
+        reconnectAttemptRef.current = 0;
         setConnected(true);
         parent.postMessage({ pluginMessage: { type: "ui-ready" } satisfies UiMessage }, "*");
       };
@@ -126,10 +136,15 @@ export default function App() {
         if (disposed || socketRef.current !== ws) return;
         setConnected(false);
         if (reconnectTimer.current === null) {
+          const delay = Math.min(
+            RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttemptRef.current,
+            RECONNECT_MAX_DELAY_MS
+          );
+          reconnectAttemptRef.current += 1;
           reconnectTimer.current = window.setTimeout(() => {
             reconnectTimer.current = null;
             connect();
-          }, 1500);
+          }, delay);
         }
       };
 
@@ -139,8 +154,13 @@ export default function App() {
       };
 
       ws.onmessage = (event) => {
-        if (disposed || socketRef.current !== ws) return;
-        const payload = JSON.parse(event.data) as ServerRequest;
+        if (disposed || socketRef.current !== ws || typeof event.data !== "string") return;
+        let payload: ServerRequest;
+        try {
+          payload = JSON.parse(event.data) as ServerRequest;
+        } catch {
+          return;
+        }
         parent.postMessage(
           { pluginMessage: { type: "server-request", payload } satisfies UiMessage },
           "*"
@@ -166,7 +186,7 @@ export default function App() {
         socketRef.current = null;
       }
     };
-  }, [status.fileKey, status.fileName]);
+  }, [status.fileKey]);
 
   return (
     <div className={`container ${collapsed ? "collapsed" : ""}`}>

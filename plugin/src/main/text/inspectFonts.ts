@@ -1,5 +1,7 @@
-import { ensureOwningPageLoaded } from "../figma/lookup";
+import { ensureOwningPageLoaded, findNodeByIdAsync } from "../figma/lookup";
 import type { OperationInput } from "../registry";
+
+const DEFAULT_MAX_VISITED = 20_000;
 
 /**
  * Counts unique font family/style pairs used in a page or subtree, resolving
@@ -7,7 +9,7 @@ import type { OperationInput } from "../registry";
  */
 export const getFonts = async ({ nodeIds, params }: OperationInput<"get_fonts">) => {
   const scopeId = nodeIds[0];
-  const root = scopeId ? await figma.getNodeByIdAsync(scopeId) : figma.currentPage;
+  const root = scopeId ? await findNodeByIdAsync(scopeId) : figma.currentPage;
   if (!root || root.type === "DOCUMENT") {
     throw new Error(scopeId ? `Node not found: ${scopeId}` : "Current page is unavailable");
   }
@@ -28,10 +30,20 @@ export const getFonts = async ({ nodeIds, params }: OperationInput<"get_fonts">)
     }
   };
 
-  const walk = (node: SceneNode | PageNode) => {
+  let truncated = false;
+  let visited = 0;
+  const stack: Array<SceneNode | PageNode> = [root];
+
+  while (stack.length > 0) {
+    const node = stack.pop()!;
     if (!includeHidden && "visible" in node && node.visible === false) {
-      return;
+      continue;
     }
+    if (visited >= DEFAULT_MAX_VISITED) {
+      truncated = true;
+      break;
+    }
+    visited++;
     if (node.type === "TEXT") {
       const seenOnNode = new Set<string>();
       if (typeof node.fontName === "symbol") {
@@ -49,14 +61,16 @@ export const getFonts = async ({ nodeIds, params }: OperationInput<"get_fonts">)
       }
     }
     if ("children" in node) {
-      for (const child of node.children) walk(child);
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push(node.children[i]);
+      }
     }
-  };
+  }
 
-  walk(root);
   const fonts = Array.from(counts.values()).sort((a, b) => b.nodeCount - a.nodeCount);
   return {
     count: fonts.length,
+    truncated,
     fonts,
   };
 };

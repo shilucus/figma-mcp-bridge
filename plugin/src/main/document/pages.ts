@@ -1,4 +1,5 @@
 import { getFileKey } from "../figma/fileKey";
+import { findNodeByIdAsync } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 
 export const getMetadata = () => ({
@@ -41,7 +42,7 @@ export const navigateToPage = async ({ params }: OperationInput<"navigate_to_pag
   let target: PageNode | undefined;
 
   if (params.pageId !== undefined) {
-    const found = await figma.getNodeByIdAsync(params.pageId);
+    const found = await findNodeByIdAsync(params.pageId);
     if (!found) {
       throw new Error(`Page not found: ${params.pageId}`);
     }

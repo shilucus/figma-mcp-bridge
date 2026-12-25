@@ -1,4 +1,5 @@
 import { safeReadVariantProperties } from "../document/serializeNode";
+import { findNodeByIdAsync } from "../figma/lookup";
 import type { OperationInput } from "../registry";
 
 const DEFAULT_LIMIT = 200;
@@ -50,7 +51,7 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
 
   let pages: PageNode[];
   if (params.pageId !== undefined) {
-    const found = await figma.getNodeByIdAsync(params.pageId);
+    const found = await findNodeByIdAsync(params.pageId);
     if (!found) {
       throw new Error(`Page not found: ${params.pageId}`);
     }
@@ -71,9 +72,8 @@ export const getLocalComponents = async ({ params }: OperationInput<"get_local_c
     components.length >= limit && (!includeComponentSets || componentSets.length >= limit);
 
   for (const page of pages) {
-    // Stop before calling loadAsync() on remaining pages once caps are reached.
-    if (bothCapsReached()) {
-      truncated = true;
+    // Only skip loading remaining pages once caps are reached AND an extra match was already seen.
+    if (truncated && bothCapsReached()) {
       break;
     }
     if (typeof page.loadAsync === "function") {

@@ -1,3 +1,4 @@
+import { isFigJam } from "../figma/editor";
 import type { OperationInput } from "../registry";
 import { readVariableCollections, type VariableReader } from "./collections";
 import type { SerializedVariableValue } from "./values";
@@ -13,10 +14,9 @@ export type TokenExportOptions = {
   modeName?: string;
 };
 
+// LINE_HEIGHT and LETTER_SPACING can be unitless ratios or percentages, so omit them.
 const PX_SCOPES = new Set<string>([
   "FONT_SIZE",
-  "LINE_HEIGHT",
-  "LETTER_SPACING",
   "CORNER_RADIUS",
   "WIDTH_HEIGHT",
   "GAP",
@@ -25,6 +25,28 @@ const PX_SCOPES = new Set<string>([
   "PARAGRAPH_SPACING",
   "PARAGRAPH_INDENT",
 ]);
+
+const FORBIDDEN_SEGMENTS = new Set<string>(["__proto__", "constructor", "prototype"]);
+
+const EMPTY_VARIABLES: VariableReader = {
+  getLocalVariableCollectionsAsync: async () => [],
+  getVariableByIdAsync: async () => null,
+};
+
+// ES2020 lib in plugin/tsconfig.json predates Object.hasOwn.
+const hasOwn = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const loadOrEmpty = async <T>(load: () => Promise<T[]>): Promise<T[]> => {
+  try {
+    return await load();
+  } catch {
+    return [];
+  }
+};
 
 const FONT_WEIGHT_BY_STYLE_NAME: Readonly<Record<string, number>> = {
   thin: 100,
@@ -48,7 +70,10 @@ const FONT_WEIGHT_BY_STYLE_NAME: Readonly<Record<string, number>> = {
 };
 
 const resolveCssFontWeight = (raw: string): number | null => {
-  const normalized = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
   return FONT_WEIGHT_BY_STYLE_NAME[normalized] ?? null;
 };
 
@@ -122,7 +147,8 @@ const formatCssValue = (
   }
   if (typeof value === "number") {
     const cleaned = roundFloat(value, 4);
-    const needsPx = scopes?.some((scope) => PX_SCOPES.has(scope)) ?? false;
+    const needsPx =
+      scopes !== undefined && scopes.length > 0 && scopes.every((scope) => PX_SCOPES.has(scope));
     return needsPx ? `${cleaned}px` : String(cleaned);
   }
   if (typeof value === "string") {
@@ -157,18 +183,34 @@ const cleanJsonValue = (value: SerializedVariableValue): SerializedVariableValue
   return value;
 };
 
-const setNested = (root: Record<string, unknown>, path: string, entry: unknown) => {
-  const parts = path.split("/").filter(Boolean);
-  const key = parts.pop() ?? path;
+const setNested = (
+  root: Record<string, unknown>,
+  path: string,
+  entry: unknown,
+  leafEntries: WeakSet<object>
+) => {
+  const parts = path.split("/").filter((part) => part.length > 0 && !FORBIDDEN_SEGMENTS.has(part));
+  const key = parts.pop();
+  if (!key) return;
   let cursor = root;
   for (const segment of parts) {
-    const existing = cursor[segment];
-    if (typeof existing !== "object" || existing === null || Array.isArray(existing)) {
+    const existing = hasOwn(cursor, segment) ? cursor[segment] : undefined;
+    if (!isPlainRecord(existing)) {
       cursor[segment] = {};
+    } else if (leafEntries.has(existing)) {
+      cursor[segment] = { $value: existing };
     }
     cursor = cursor[segment] as Record<string, unknown>;
   }
-  cursor[key] = entry;
+  const existingAtKey = hasOwn(cursor, key) ? cursor[key] : undefined;
+  if (isPlainRecord(existingAtKey) && !leafEntries.has(existingAtKey)) {
+    existingAtKey.$value = entry;
+  } else {
+    cursor[key] = entry;
+  }
+  if (isPlainRecord(entry)) {
+    leafEntries.add(entry);
+  }
 };
 
 /**
@@ -202,19 +244,23 @@ export const buildExportedTokens = async (
     for (const variable of collection.variables) {
       const rawVarSlug = slugBody(variable.name);
       const base = `--${rawVarSlug}`;
-      const candidate =
-        (baseSlugCounts.get(base) ?? 0) > 1 ? `--${colSlug}-${rawVarSlug}` : base;
+      const candidate = (baseSlugCounts.get(base) ?? 0) > 1 ? `--${colSlug}-${rawVarSlug}` : base;
       cssNameById.set(variable.id, claimUniqueCssName(candidate, usedCssNames));
     }
   }
 
   if (format === "css") {
     const lines = [":root {"];
+    let matchedRequestedMode = false;
     for (const collection of collections) {
+      const requestedMode = options.modeName
+        ? collection.modes.find((mode) => mode.name === options.modeName)
+        : undefined;
+      if (requestedMode) {
+        matchedRequestedMode = true;
+      }
       const selectedMode =
-        (options.modeName
-          ? collection.modes.find((mode) => mode.name === options.modeName)
-          : undefined) ??
+        requestedMode ??
         collection.modes.find((mode) => mode.modeId === collection.defaultModeId) ??
         collection.modes[0];
       if (!selectedMode) continue;
@@ -241,9 +287,20 @@ export const buildExportedTokens = async (
     }
 
     lines.push("}");
-    return { format: "css" as const, css: lines.join("\n") };
+    const warnings: string[] = [];
+    if (options.modeName && !matchedRequestedMode) {
+      warnings.push(
+        `Mode "${options.modeName}" did not match any collection mode; fell back to each collection's default mode.`
+      );
+    }
+    return {
+      format: "css" as const,
+      css: lines.join("\n"),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
   }
 
+  const leafEntries = new WeakSet<object>();
   const tokens: Record<string, unknown> = {};
   for (const collection of collections) {
     const modeNameById = new Map(collection.modes.map((mode) => [mode.modeId, mode.name]));
@@ -254,11 +311,16 @@ export const buildExportedTokens = async (
       for (const [modeId, value] of Object.entries(variable.valuesByMode)) {
         valuesByMode[modeNameById.get(modeId) ?? modeId] = cleanJsonValue(value);
       }
-      setNested(collectionTokens, variable.name, {
-        id: variable.id,
-        type: variable.resolvedType,
-        valuesByMode,
-      });
+      setNested(
+        collectionTokens,
+        variable.name,
+        {
+          id: variable.id,
+          type: variable.resolvedType,
+          valuesByMode,
+        },
+        leafEntries
+      );
     }
 
     tokens[collection.name] = collectionTokens;
@@ -268,10 +330,15 @@ export const buildExportedTokens = async (
   for (const style of paintStyles) {
     if (style.paints.length === 1 && style.paints[0].type === "SOLID") {
       const paint = style.paints[0];
-      setNested(styleTokens, style.name, {
-        type: "COLOR",
-        value: toHexColor(paint.color.r, paint.color.g, paint.color.b, paint.opacity ?? 1),
-      });
+      setNested(
+        styleTokens,
+        style.name,
+        {
+          type: "COLOR",
+          value: toHexColor(paint.color.r, paint.color.g, paint.color.b, paint.opacity ?? 1),
+        },
+        leafEntries
+      );
     }
   }
 
@@ -285,14 +352,19 @@ export const buildExportedTokens = async (
       value: roundFloat(style.letterSpacing.value, 4),
       unit: style.letterSpacing.unit,
     };
-    setNested(textStyleTokens, style.name, {
-      type: "TYPOGRAPHY",
-      fontFamily: style.fontName?.family,
-      fontStyle: style.fontName?.style,
-      fontSize: roundFloat(style.fontSize, 4),
-      lineHeight,
-      letterSpacing,
-    });
+    setNested(
+      textStyleTokens,
+      style.name,
+      {
+        type: "TYPOGRAPHY",
+        fontFamily: style.fontName?.family,
+        fontStyle: style.fontName?.style,
+        fontSize: roundFloat(style.fontSize, 4),
+        lineHeight,
+        letterSpacing,
+      },
+      leafEntries
+    );
   }
 
   if (Object.keys(styleTokens).length > 0 || Object.keys(textStyleTokens).length > 0) {
@@ -306,14 +378,39 @@ export const buildExportedTokens = async (
 };
 
 export const exportTokens = async ({ params }: OperationInput<"export_tokens">) => {
-  const [paintStyles, textStyles] = await Promise.all([
-    figma.getLocalPaintStylesAsync(),
+  const figjam = isFigJam();
+  const readPaints = () =>
+    typeof figma.getLocalPaintStylesAsync === "function"
+      ? figma.getLocalPaintStylesAsync()
+      : Promise.resolve([]);
+  const readTexts = () =>
     typeof figma.getLocalTextStylesAsync === "function"
       ? figma.getLocalTextStylesAsync()
-      : Promise.resolve([]),
+      : Promise.resolve([]);
+  const [paintStyles, textStyles] = await Promise.all([
+    figjam ? loadOrEmpty(readPaints) : readPaints(),
+    figjam ? loadOrEmpty(readTexts) : readTexts(),
   ]);
+  const hasVariables =
+    typeof figma.variables?.getLocalVariableCollectionsAsync === "function" &&
+    typeof figma.variables?.getVariableByIdAsync === "function";
+  const variableReader: VariableReader = hasVariables
+    ? figjam
+      ? {
+          getLocalVariableCollectionsAsync: () =>
+            loadOrEmpty(() => figma.variables.getLocalVariableCollectionsAsync()),
+          getVariableByIdAsync: async (id) => {
+            try {
+              return await figma.variables.getVariableByIdAsync(id);
+            } catch {
+              return null;
+            }
+          },
+        }
+      : figma.variables
+    : EMPTY_VARIABLES;
   return buildExportedTokens(
-    figma.variables,
+    variableReader,
     paintStyles,
     {
       format: params.format,

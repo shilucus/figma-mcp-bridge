@@ -9,6 +9,9 @@ type MockNode = {
   name: string;
   type: string;
   visible?: boolean;
+  opacity?: number;
+  blendMode?: BlendMode;
+  constraints?: Constraints;
   parent?: MockNode | null;
   x?: number;
   y?: number;
@@ -310,9 +313,7 @@ describe("dedupeDesignContextComponents", () => {
   });
 
   test("diffs componentProperties on nested instances at the depth boundary and swapped instances", async () => {
-    const infoMain = makeComponent("80:2", "ProductInfo", [
-      makeText("80:3", "Price", "0"),
-    ]);
+    const infoMain = makeComponent("80:2", "ProductInfo", [makeText("80:3", "Price", "0")]);
     const swappedTagMain = makeComponent("80:10", "TagSwapped", [
       makeText("80:11", "Label", "Default Tag"),
     ]);
@@ -324,10 +325,16 @@ describe("dedupeDesignContextComponents", () => {
     ]);
 
     const inst1 = makeInstance("81:1", "Card 1", cardMain, [
-      makeInstance("I81:1;80:4", "InfoSlot", infoMain, [makeText("I81:1;80:5", "Price", "19,500")], {
-        "价格#2742:6": { type: "TEXT", value: "19,500" },
-        "状态#1:1": { type: "VARIANT", value: "默认" },
-      }),
+      makeInstance(
+        "I81:1;80:4",
+        "InfoSlot",
+        infoMain,
+        [makeText("I81:1;80:5", "Price", "19,500")],
+        {
+          "价格#2742:6": { type: "TEXT", value: "19,500" },
+          "状态#1:1": { type: "VARIANT", value: "默认" },
+        }
+      ),
     ]);
     const inst2 = makeInstance("82:1", "Card 2", cardMain, [
       makeInstance(
@@ -372,6 +379,72 @@ describe("dedupeDesignContextComponents", () => {
         },
       }),
     ]);
+  });
+
+  test("recovers compact-stripped default overrides and compares rounded opacity", async () => {
+    const compFrame: MockNode = {
+      ...makeFrame("90:2", "Surface", []),
+      blendMode: "MULTIPLY",
+      constraints: { horizontal: "STRETCH", vertical: "CENTER" },
+      opacity: 0.5,
+    };
+    const compText: MockNode = {
+      ...makeText("90:3", "Label", "Hi"),
+      lineHeight: { value: 24, unit: "PIXELS" },
+      letterSpacing: { value: 1.5, unit: "PIXELS" },
+      blendMode: "MULTIPLY",
+    };
+    const cardMain = makeComponent("90:1", "Card", [compFrame, compText]);
+
+    const inst1Frame: MockNode = {
+      ...makeFrame("I91:1;90:2", "Surface", []),
+      blendMode: "PASS_THROUGH",
+      constraints: { horizontal: "MIN", vertical: "MIN" },
+      // Float32 noise should not trigger an opacity override.
+      opacity: 0.5000000596046448,
+    };
+    const inst1Text: MockNode = {
+      ...makeText("I91:1;90:3", "Label", "Hi"),
+      lineHeight: { unit: "AUTO" },
+      letterSpacing: { value: 0, unit: "PIXELS" },
+      blendMode: "NORMAL",
+    };
+    const inst1 = makeInstance("91:1", "Card 1", cardMain, [inst1Frame, inst1Text]);
+    const inst2 = makeInstance("92:1", "Card 2", cardMain, [
+      { ...compFrame, id: "I92:1;90:2" },
+      { ...compText, id: "I92:1;90:3" },
+    ]);
+    const root = makeFrame("90:0", "Root", [inst1, inst2]);
+    installFigma({ fileKey: "fk-defaults", selection: [root] });
+
+    const result = await dedupeDesignContextComponents(
+      figma.currentPage.selection,
+      3,
+      createSerializeContext(),
+      { includeHidden: false, compact: true }
+    );
+
+    const overrides = getOverrides(result.nodes[0]!.children![0]!);
+    expect(overrides).toEqual([
+      expect.objectContaining({
+        id: "I91:1;90:2",
+        type: "FRAME",
+        styles: {
+          blendMode: "PASS_THROUGH",
+          constraints: { horizontal: "MIN", vertical: "MIN" },
+        },
+      }),
+      expect.objectContaining({
+        id: "I91:1;90:3",
+        type: "TEXT",
+        styles: {
+          blendMode: "NORMAL",
+          lineHeight: { unit: "AUTO" },
+          letterSpacing: { value: 0, unit: "PIXELS" },
+        },
+      }),
+    ]);
+    expect(overrides?.[0]?.opacity).toBeUndefined();
   });
 });
 

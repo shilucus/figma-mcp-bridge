@@ -179,12 +179,18 @@ const cached = <T>(load: (id: string) => Promise<T>): ((id: string) => Promise<T
 export const createSerializeContext = (): SerializeContext => ({
   // Library variables that are not imported resolve to null; keep their id.
   variable: cached((id) =>
-    figma.variables.getVariableByIdAsync(id).then(
-      (variable): VariableRef => (variable ? { id, name: variable.name } : { id }),
-      (): VariableRef => ({ id })
-    )
+    typeof figma?.variables?.getVariableByIdAsync === "function"
+      ? figma.variables.getVariableByIdAsync(id).then(
+          (variable): VariableRef => (variable ? { id, name: variable.name } : { id }),
+          (): VariableRef => ({ id })
+        )
+      : Promise.resolve({ id })
   ),
-  collection: cached((id) => figma.variables.getVariableCollectionByIdAsync(id).catch(() => null)),
+  collection: cached((id) =>
+    typeof figma?.variables?.getVariableCollectionByIdAsync === "function"
+      ? figma.variables.getVariableCollectionByIdAsync(id).catch(() => null)
+      : Promise.resolve(null)
+  ),
   style: cached((id) =>
     typeof figma?.getStyleByIdAsync === "function"
       ? figma.getStyleByIdAsync(id).then(
@@ -529,6 +535,11 @@ const compactStyles = (styles: SerializedStyles): SerializedStyles => {
   ) {
     delete out.letterSpacing;
   }
+  // Drop redundant style IDs in compact mode once the human-readable name is resolved.
+  if (typeof out.fillStyleName === "string" && out.fillStyleName) delete out.fillStyleId;
+  if (typeof out.strokeStyleName === "string" && out.strokeStyleName) delete out.strokeStyleId;
+  if (typeof out.textStyleName === "string" && out.textStyleName) delete out.textStyleId;
+  if (typeof out.effectStyleName === "string" && out.effectStyleName) delete out.effectStyleId;
   return out as SerializedStyles;
 };
 
@@ -554,7 +565,8 @@ const serializeText = (node: TextNode, base: SerializedNode, options: SerializeO
     textAlignHorizontal: isMixed(node.textAlignHorizontal) ? "mixed" : node.textAlignHorizontal,
     textAlignVertical: isMixed(node.textAlignVertical) ? "mixed" : node.textAlignVertical,
     textAutoResize: node.textAutoResize,
-    ...("textCase" in node && (isMixed(node.textCase) || (node.textCase && node.textCase !== "ORIGINAL"))
+    ...("textCase" in node &&
+    (isMixed(node.textCase) || (node.textCase && node.textCase !== "ORIGINAL"))
       ? { textCase: isMixed(node.textCase) ? "mixed" : node.textCase }
       : {}),
     ...("textTruncation" in node && node.textTruncation && node.textTruncation !== "DISABLED"
