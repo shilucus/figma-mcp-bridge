@@ -100,7 +100,7 @@ const fileKeyField = z
   .string()
   .optional()
   .describe(
-    "The fileKey of the Figma file to query. Required when multiple files are connected. Use list_files to see connected files."
+    "The fileKey of the Figma file to query. Required when multiple files are connected. Local/dev plugins and unsaved drafts use an unsaved-* session key returned by list_files."
   );
 
 const gradientStop = z.object({
@@ -1865,11 +1865,15 @@ export const getNodeShape = z.object({
   compact: z
     .boolean()
     .optional()
-    .describe("When true, strip unchanged default style fields to reduce payload size (default false)."),
+    .describe(
+      "When true, strip unchanged default style fields to reduce payload size (default false)."
+    ),
   includeTextSegments: z
     .boolean()
     .optional()
-    .describe("When true, include styled text segments on TEXT nodes when available (default false)."),
+    .describe(
+      "When true, include styled text segments on TEXT nodes when available (default false)."
+    ),
   includePrototype: z
     .boolean()
     .optional()
@@ -2012,9 +2016,13 @@ export const toolInputSchemas = {
   get_design_context: z.object({
     nodeId: createFigmaNodeIdSchema()
       .optional()
-      .describe("Optional target node or page ID (supports cross-page read-only inspection). Defaults to current selection or current page."),
+      .describe(
+        "Optional target node or page ID (supports cross-page read-only inspection). Defaults to current selection or current page."
+      ),
     depth: z
       .number()
+      .int()
+      .min(0)
       .optional()
       .describe("How many levels deep to traverse the node tree (default 2)"),
     componentDepth: z
@@ -2061,11 +2069,15 @@ export const toolInputSchemas = {
     query: z
       .string()
       .optional()
-      .describe("Case-insensitive substring matched against node names (and text content when matchText is true)."),
+      .describe(
+        "Case-insensitive substring matched against node names (and text content when matchText is true)."
+      ),
     matchText: z
       .boolean()
       .optional()
-      .describe("When true, also match query against TEXT / STICKY / SHAPE_WITH_TEXT characters (default true)."),
+      .describe(
+        "When true, also match query against TEXT / STICKY / SHAPE_WITH_TEXT characters (default true)."
+      ),
     types: z
       .array(z.string().min(1))
       .optional()
@@ -2100,7 +2112,9 @@ export const toolInputSchemas = {
       .min(1)
       .max(1000)
       .optional()
-      .describe("Maximum number of COMPONENT entries to return (default 200)."),
+      .describe(
+        "Maximum number of COMPONENT entries and COMPONENT_SET entries to return, capped independently (default 200)."
+      ),
     includeComponentSets: z
       .boolean()
       .optional()
@@ -2139,7 +2153,9 @@ export const toolInputSchemas = {
       .string()
       .min(1)
       .optional()
-      .describe("Optional mode name to export when format is 'css' (defaults to each collection's default mode)."),
+      .describe(
+        "Optional mode name to export when format is 'css' (defaults to each collection's default mode)."
+      ),
     fileKey: fileKeyField,
   }),
 

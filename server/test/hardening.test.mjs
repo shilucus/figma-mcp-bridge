@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import { describe, it } from "node:test";
 import WebSocket from "ws";
-import { isAllowedWsOrigin, verifyBridgeToken } from "../dist/bridge.js";
+import { Bridge, isAllowedWsOrigin, verifyBridgeToken } from "../dist/bridge.js";
 import { classifyPingResponse, Election } from "../dist/election.js";
+import { Follower } from "../dist/follower.js";
 import { BRIDGE_SERVER_ID, Leader } from "../dist/leader.js";
 import { Node } from "../dist/node.js";
 import { validateRpc } from "../dist/schema.js";
@@ -91,10 +93,16 @@ const getEphemeralPort = () =>
 
 describe("validateRpc schema checks for new and updated tools", () => {
   it("accepts all 6 new tools", () => {
-    assert.equal(validateRpc("search_nodes", undefined, { query: "btn", types: ["FRAME"] }).error, null);
+    assert.equal(
+      validateRpc("search_nodes", undefined, { query: "btn", types: ["FRAME"] }).error,
+      null
+    );
     assert.equal(validateRpc("get_annotations", ["1:2"], {}).error, null);
     assert.equal(validateRpc("navigate_to_page", undefined, { pageName: "Home" }).error, null);
-    assert.equal(validateRpc("export_tokens", undefined, { format: "css", modeName: "Light" }).error, null);
+    assert.equal(
+      validateRpc("export_tokens", undefined, { format: "css", modeName: "Light" }).error,
+      null
+    );
     const swap = validateRpc("swap_component", ["1:2"], { targetComponentId: "3:4" });
     assert.equal(swap.error, null);
     assert.deepEqual(swap.request.nodeIds, ["1:2"]);
@@ -137,7 +145,10 @@ describe("validateRpc schema checks for new and updated tools", () => {
     assert.equal(ctx.request.params.componentDepth, 1);
 
     assert.equal(validateRpc("get_layout_tree", ["1:2"], { includeHidden: true }).error, null);
-    assert.equal(validateRpc("search_nodes", ["1:2"], { query: "hi", matchText: false }).error, null);
+    assert.equal(
+      validateRpc("search_nodes", ["1:2"], { query: "hi", matchText: false }).error,
+      null
+    );
   });
 
   it("validates get_local_components, get_fonts, reorder_nodes, and set_node_properties locked/blendMode", () => {
@@ -373,11 +384,319 @@ describe("Leader runtime hardening", () => {
       assert.match(rpcRes.body.error ?? "", /fileKey: unsaved-123/);
       assert.match(
         rpcRes.body.error ?? "",
-        /Note: local\/dev plugins cannot read Figma's URL fileKey and register under an "unsaved-\*" session key; pass that session fileKey from list_files or omit fileKey when only one file is connected\./
+        /Note: local\/dev plugins and unsaved drafts cannot read Figma's URL fileKey and register under an "unsaved-\*" session key; pass that session fileKey from list_files or omit fileKey when only one file is connected\./
       );
     } finally {
       unsavedWs?.close();
       leader.stop();
+      if (prevToken === undefined) {
+        delete process.env.FIGMA_BRIDGE_TOKEN;
+      } else {
+        process.env.FIGMA_BRIDGE_TOKEN = prevToken;
+      }
+    }
+  });
+
+  it("preserves port conflict and stops routing when a followed server turns alien", async () => {
+    const port = await getEphemeralPort();
+    let mode = "compatible";
+    let rpcHits = 0;
+    const server = http.createServer((req, res) => {
+      if (req.url === "/ping") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify(
+            mode === "compatible"
+              ? { status: "ok", server: BRIDGE_SERVER_ID, version: VERSION }
+              : { status: "ok", version: "0.0.8" }
+          )
+        );
+        return;
+      }
+      if (req.url === "/rpc") {
+        rpcHits++;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+
+    const node = new Node(port, "127.0.0.1");
+    const election = new Election(port, node);
+    try {
+      await election.start();
+      election.stop();
+      assert.equal(node.role, Role.Follower);
+
+      mode = "alien";
+      await election.checkAndUpdateRole();
+
+      assert.equal(node.role, Role.Unknown);
+      assert.match(node.getPortConflict() ?? "", /PORT CONFLICT/);
+      const sendResult = await node.send("get_metadata");
+      assert.match(sendResult.error ?? "", /PORT CONFLICT/);
+      assert.equal(rpcHits, 0);
+    } finally {
+      election.stop();
+      node.stop();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("rejects cross-socket requestId spoofing and uses UUID request IDs", async () => {
+    const port = await getEphemeralPort();
+    const prevToken = process.env.FIGMA_BRIDGE_TOKEN;
+    delete process.env.FIGMA_BRIDGE_TOKEN;
+    const leader = new Leader(port, "127.0.0.1");
+    await leader.start();
+
+    const connectPlugin = (fileKey) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${port}/ws?fileKey=${fileKey}&fileName=${fileKey}`,
+          {
+            headers: { Origin: "null" },
+          }
+        );
+        ws.once("open", () => resolve(ws));
+        ws.once("error", reject);
+      });
+
+    let wsA = null;
+    let wsB = null;
+    try {
+      [wsA, wsB] = await Promise.all([connectPlugin("file-a"), connectPlugin("file-b")]);
+      const received = new Promise((resolve) => {
+        wsA.once("message", (data) => resolve(JSON.parse(data.toString())));
+      });
+
+      let settled = false;
+      const responsePromise = leader
+        .getBridge()
+        .send("get_metadata", undefined, "file-a")
+        .then((resp) => {
+          settled = true;
+          return resp;
+        });
+
+      const req = await received;
+      assert.match(req.requestId, /^req-[0-9a-f-]{36}$/);
+
+      wsB.send(
+        JSON.stringify({ type: "get_metadata", requestId: req.requestId, data: { spoofed: true } })
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(settled, false);
+
+      wsA.send(
+        JSON.stringify({ type: "get_metadata", requestId: req.requestId, data: { real: true } })
+      );
+      const resp = await responsePromise;
+      assert.deepEqual(resp.data, { real: true });
+    } finally {
+      wsA?.close();
+      wsB?.close();
+      leader.stop();
+      if (prevToken === undefined) {
+        delete process.env.FIGMA_BRIDGE_TOKEN;
+      } else {
+        process.env.FIGMA_BRIDGE_TOKEN = prevToken;
+      }
+    }
+  });
+
+  it("rejects malformed upgrade URLs without crashing and falls back when ?token= is empty", async () => {
+    const bridge = new Bridge();
+    const written = [];
+    let destroyed = false;
+    bridge.handleUpgrade(
+      { url: "http://[bad", headers: {} },
+      {
+        write(chunk) {
+          written.push(chunk);
+        },
+        destroy() {
+          destroyed = true;
+        },
+      },
+      Buffer.alloc(0)
+    );
+    bridge.close();
+    assert.equal(destroyed, true);
+    assert.match(written.join(""), /^HTTP\/1\.1 400 Bad Request\r\n/);
+
+    const port = await getEphemeralPort();
+    const prevToken = process.env.FIGMA_BRIDGE_TOKEN;
+    process.env.FIGMA_BRIDGE_TOKEN = "test-secret-token";
+    const leader = new Leader(port, "127.0.0.1");
+    await leader.start();
+
+    try {
+      await new Promise((resolve) => {
+        const sock = net.connect(port, "127.0.0.1", () => {
+          sock.write(
+            "GET //[::xyz]/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+          );
+        });
+        sock.once("close", resolve);
+        sock.once("error", resolve);
+      });
+
+      const ping = await httpGet(port, "/ping");
+      assert.equal(ping.status, 200);
+
+      const fallbackWs = await attemptWs(
+        `ws://127.0.0.1:${port}/ws?fileKey=empty-tok&fileName=Fallback&token=`,
+        { Origin: "null", "x-bridge-token": "test-secret-token" }
+      );
+      assert.equal(fallbackWs.opened, true);
+
+      const missingHeaderWs = await attemptWs(
+        `ws://127.0.0.1:${port}/ws?fileKey=empty-tok&fileName=Fallback&token=`,
+        { Origin: "null" }
+      );
+      assert.equal(missingHeaderWs.opened, false);
+      assert.equal(missingHeaderWs.status, 403);
+    } finally {
+      leader.stop();
+      if (prevToken === undefined) {
+        delete process.env.FIGMA_BRIDGE_TOKEN;
+      } else {
+        process.env.FIGMA_BRIDGE_TOKEN = prevToken;
+      }
+    }
+  });
+
+  it("decodes split multi-byte UTF-8 RPC bodies, enforces 16 MB limit, and validates request shape", async () => {
+    const port = await getEphemeralPort();
+    const prevToken = process.env.FIGMA_BRIDGE_TOKEN;
+    delete process.env.FIGMA_BRIDGE_TOKEN;
+    const leader = new Leader(port, "127.0.0.1");
+    await leader.start();
+
+    let ws = null;
+    try {
+      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?fileKey=utf8-file&fileName=UTF8`, {
+        headers: { Origin: "null" },
+      });
+      await new Promise((resolve, reject) => {
+        ws.once("open", resolve);
+        ws.once("error", reject);
+      });
+      ws.on("message", (data) => {
+        const req = JSON.parse(data.toString());
+        ws.send(JSON.stringify({ type: req.type, requestId: req.requestId, data: req.params }));
+      });
+
+      const query = "中文🎨";
+      const payload = Buffer.from(
+        JSON.stringify({ tool: "search_nodes", params: { query } }),
+        "utf8"
+      );
+      const emojiStart = payload.indexOf(Buffer.from("🎨", "utf8"));
+      const splitIndex = emojiStart + 2;
+      const utf8Res = await new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: "/rpc",
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Content-Length": payload.byteLength,
+            },
+          },
+          (res) => {
+            const chunks = [];
+            res.on("data", (chunk) => chunks.push(chunk));
+            res.on("end", () => {
+              resolve({
+                status: res.statusCode,
+                body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              });
+            });
+          }
+        );
+        req.on("error", reject);
+        req.write(payload.subarray(0, splitIndex));
+        setTimeout(() => req.end(payload.subarray(splitIndex)), 10);
+      });
+      assert.equal(utf8Res.status, 200);
+      assert.equal(utf8Res.body.data.query, query);
+
+      for (const badBody of [
+        null,
+        [],
+        "str",
+        { tool: "list_files", fileKey: "" },
+        { tool: "list_files", fileKey: 123 },
+      ]) {
+        const badRes = await httpPost(port, "/rpc", badBody);
+        assert.equal(badRes.status, 400);
+      }
+
+      const oversized = Buffer.alloc(16 * 1024 * 1024 + 1024, "a");
+      const tooLargeRes = await new Promise((resolve, reject) => {
+        let gotResponse = false;
+        const req = http.request(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: "/rpc",
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Content-Length": oversized.byteLength,
+            },
+          },
+          (res) => {
+            gotResponse = true;
+            const chunks = [];
+            res.on("data", (chunk) => chunks.push(chunk));
+            res.on("end", () => {
+              resolve({
+                status: res.statusCode,
+                body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              });
+            });
+          }
+        );
+        req.on("error", (err) => {
+          if (!gotResponse) reject(err);
+        });
+        req.end(oversized);
+      });
+      assert.equal(tooLargeRes.status, 413);
+      assert.match(tooLargeRes.body.error ?? "", /16 MB/);
+    } finally {
+      ws?.close();
+      leader.stop();
+      if (prevToken === undefined) {
+        delete process.env.FIGMA_BRIDGE_TOKEN;
+      } else {
+        process.env.FIGMA_BRIDGE_TOKEN = prevToken;
+      }
+    }
+  });
+
+  it("surfaces body.error from Follower.listConnectedFiles() on 403", async () => {
+    const port = await getEphemeralPort();
+    const prevToken = process.env.FIGMA_BRIDGE_TOKEN;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden: invalid bridge token" }));
+    });
+    await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+
+    try {
+      process.env.FIGMA_BRIDGE_TOKEN = "wrong-token";
+      const follower = new Follower(`http://127.0.0.1:${port}`);
+      await assert.rejects(() => follower.listConnectedFiles(), /Forbidden: invalid bridge token/);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
       if (prevToken === undefined) {
         delete process.env.FIGMA_BRIDGE_TOKEN;
       } else {

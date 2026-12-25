@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -48,6 +48,9 @@ const getExtraAllowedOrigins = (): string[] =>
     .map((entry) => entry.trim())
     .filter(Boolean);
 
+// Strip C0/DEL control characters (including CR/LF) before logging untrusted header/query values.
+const sanitizeLogValue = (value: string): string => value.replace(/[\u0000-\u001f\u007f]/g, "");
+
 const rejectUpgrade = (socket: Duplex, statusLine: string): void => {
   try {
     socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`);
@@ -76,7 +79,6 @@ export class Bridge {
   private wss: WebSocketServer;
   private connections = new Map<string, ConnectionEntry>();
   private pending = new Map<string, PendingRequest>();
-  private counter = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
@@ -90,7 +92,9 @@ export class Bridge {
         if (!entry.isAlive) {
           entry.ws.terminate();
           this.connections.delete(fileKey);
-          console.error(`Plugin dead (no pong): ${entry.fileName} (${fileKey})`);
+          console.error(
+            `Plugin dead (no pong): ${sanitizeLogValue(entry.fileName)} (${sanitizeLogValue(fileKey)})`
+          );
           continue;
         }
         entry.isAlive = false;
@@ -108,12 +112,21 @@ export class Bridge {
 
     const origin = request.headers.origin;
     if (!isAllowedWsOrigin(origin, getExtraAllowedOrigins())) {
-      console.error(`Plugin WS rejected due to disallowed Origin: ${origin}`);
+      console.error(
+        `Plugin WS rejected due to disallowed Origin: ${sanitizeLogValue(origin ?? "")}`
+      );
       rejectUpgrade(socket, "403 Forbidden");
       return;
     }
 
-    const url = new URL(request.url, "http://localhost");
+    let url: URL;
+    try {
+      url = new URL(request.url, "http://localhost");
+    } catch {
+      console.error("Plugin WS rejected due to malformed URL");
+      rejectUpgrade(socket, "400 Bad Request");
+      return;
+    }
     const {
       fileKey,
       fileName = "Unknown",
@@ -125,7 +138,8 @@ export class Bridge {
       typeof request.headers["x-bridge-token"] === "string"
         ? request.headers["x-bridge-token"]
         : undefined;
-    if (!verifyBridgeToken(queryToken ?? headerToken, process.env.FIGMA_BRIDGE_TOKEN)) {
+    const token = (queryToken && queryToken.length > 0 ? queryToken : undefined) ?? headerToken;
+    if (!verifyBridgeToken(token, process.env.FIGMA_BRIDGE_TOKEN)) {
       console.error("Plugin WS rejected due to missing or invalid FIGMA_BRIDGE_TOKEN");
       rejectUpgrade(socket, "403 Forbidden");
       return;
@@ -161,11 +175,11 @@ export class Bridge {
       isAlive: true,
     });
     console.error(
-      `Plugin connected: ${fileName} (${fileKey})${pluginVersion ? ` [v${pluginVersion}]` : ""}`
+      `Plugin connected: ${sanitizeLogValue(fileName)} (${sanitizeLogValue(fileKey)})${pluginVersion ? ` [v${sanitizeLogValue(pluginVersion)}]` : ""}`
     );
     if (pluginVersion && pluginVersion !== VERSION) {
       console.error(
-        `[VERSION MISMATCH] Plugin v${pluginVersion} differs from Server v${VERSION}. Rebuild/update the Figma plugin if new tools fail.`
+        `[VERSION MISMATCH] Plugin v${sanitizeLogValue(pluginVersion)} differs from Server v${VERSION}. Rebuild/update the Figma plugin if new tools fail.`
       );
     }
 
@@ -178,7 +192,7 @@ export class Bridge {
       try {
         const resp: BridgeResponse = JSON.parse(data.toString());
         const pending = this.pending.get(resp.requestId);
-        if (pending) {
+        if (pending && pending.ws === ws) {
           clearTimeout(pending.timeout);
           this.pending.delete(resp.requestId);
           pending.resolve(resp);
@@ -192,9 +206,14 @@ export class Bridge {
       const current = this.connections.get(fileKey);
       if (current?.ws === ws) {
         this.connections.delete(fileKey);
-        console.error(`Plugin disconnected: ${fileName} (${fileKey})`);
+        console.error(
+          `Plugin disconnected: ${sanitizeLogValue(fileName)} (${sanitizeLogValue(fileKey)})`
+        );
       }
-      this.rejectPendingForSocket(ws, `Plugin disconnected: ${fileName} (${fileKey})`);
+      this.rejectPendingForSocket(
+        ws,
+        `Plugin disconnected: ${sanitizeLogValue(fileName)} (${sanitizeLogValue(fileKey)})`
+      );
     });
 
     ws.on("error", (err) => {
@@ -203,7 +222,10 @@ export class Bridge {
       if (current?.ws === ws) {
         this.connections.delete(fileKey);
       }
-      this.rejectPendingForSocket(ws, `Plugin connection error (${fileName}): ${err.message}`);
+      this.rejectPendingForSocket(
+        ws,
+        `Plugin connection error (${sanitizeLogValue(fileName)}): ${err.message}`
+      );
     });
   }
 
@@ -233,7 +255,7 @@ export class Bridge {
             ? ` Connected files: ${available.map((f) => `"${f.fileName}" (fileKey: ${f.fileKey})`).join(", ")}`
             : " No files are currently connected.";
         const unsavedNote = available.some((f) => f.fileKey.startsWith("unsaved-"))
-          ? ` Note: local/dev plugins cannot read Figma's URL fileKey and register under an "unsaved-*" session key; pass that session fileKey from list_files or omit fileKey when only one file is connected.`
+          ? ` Note: local/dev plugins and unsaved drafts cannot read Figma's URL fileKey and register under an "unsaved-*" session key; pass that session fileKey from list_files or omit fileKey when only one file is connected.`
           : "";
         throw new Error(`No plugin connected for fileKey "${fileKey}".${hint}${unsavedNote}`);
       }
@@ -330,12 +352,7 @@ export class Bridge {
   }
 
   private nextId(): string {
-    this.counter++;
-    const now = new Date();
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mm = String(now.getMinutes()).padStart(2, "0");
-    const ss = String(now.getSeconds()).padStart(2, "0");
-    return `req-${hh}${mm}${ss}-${this.counter}`;
+    return `req-${randomUUID()}`;
   }
 
   close(): void {

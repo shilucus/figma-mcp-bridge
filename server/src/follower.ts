@@ -82,7 +82,8 @@ export class Follower {
     });
 
     if (!response.ok) {
-      throw new Error(`Leader returned status ${response.status}`);
+      const body = (await response.json().catch(() => null)) as RPCResponse | null;
+      throw new Error(body?.error ?? `Leader returned status ${response.status}`);
     }
 
     const rpcResp = (await response.json()) as RPCResponse;

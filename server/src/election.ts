@@ -65,6 +65,7 @@ export class Election {
       case Role.Follower: {
         const ping = await this.pingLeader();
         if (ping === "unreachable") {
+          this.warnedLeaderVersion = false;
           console.error("Leader not responding, attempting takeover...");
           try {
             await this.node.becomeLeader();
@@ -72,11 +73,12 @@ export class Election {
             console.error("Failed to become leader:", err);
           }
         } else if (ping === "alien") {
+          this.warnedLeaderVersion = false;
+          // Read the conflict recorded by pingLeader() before stop() clears it.
+          const msg = this.node.getPortConflict();
           // Stop routing to an incompatible process while waiting for it to exit.
           this.node.stop();
-          const msg = this.node.getPortConflict();
           if (msg) {
-            // Re-record conflict cleared by stop()
             this.node.setPortConflict(msg);
           }
         }
@@ -105,6 +107,7 @@ export class Election {
 
     try {
       await this.node.becomeLeader();
+      this.warnedLeaderVersion = false;
       return;
     } catch {
       // Port likely in use — check if there's a valid leader or alien service
@@ -113,6 +116,8 @@ export class Election {
     const retryPing = await this.pingLeader();
     if (retryPing === "compatible") {
       this.node.becomeFollower();
+    } else if (retryPing === "unreachable") {
+      this.node.setPortConflict(null);
     }
     // If "alien", pingLeader recorded the conflict and we stay Unknown.
     // If "unreachable", next tick will retry.
@@ -136,7 +141,9 @@ export class Election {
           typeof body === "object" && body !== null && "version" in body
             ? (body as { version?: unknown }).version
             : undefined;
-        if (typeof version === "string" && version !== VERSION && !this.warnedLeaderVersion) {
+        if (version === VERSION) {
+          this.warnedLeaderVersion = false;
+        } else if (typeof version === "string" && !this.warnedLeaderVersion) {
           this.warnedLeaderVersion = true;
           console.error(
             `[VERSION MISMATCH] Follower v${VERSION} connected to Leader v${version}. Restart older MCP processes to align versions.`
@@ -145,6 +152,7 @@ export class Election {
         return "compatible";
       }
       if (result === "alien") {
+        this.warnedLeaderVersion = false;
         const summary = body === null ? "non-JSON response" : JSON.stringify(body);
         const msg =
           `[PORT CONFLICT] Port ${this.port} is occupied by an incompatible server ` +
@@ -157,8 +165,10 @@ export class Election {
         }
         return "alien";
       }
+      this.warnedLeaderVersion = false;
       return "unreachable";
     } catch {
+      this.warnedLeaderVersion = false;
       return "unreachable";
     }
   }

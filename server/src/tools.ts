@@ -144,7 +144,7 @@ interface SaveScreenshotItemResult {
 export function registerTools(server: McpServer, node: Node, port: number): void {
   server.tool(
     "list_files",
-    "List all currently connected Figma/FigJam files. Returns fileKey and fileName for each. Local/dev plugins may register under an unsaved-* session key when Figma omits figma.fileKey. Use the returned fileKey to target a specific file in other tools.",
+    "List all currently connected Figma/FigJam files. Returns fileKey, fileName, and optional pluginVersion for each. Local/dev plugins and unsaved drafts may register under an unsaved-* session key when Figma omits figma.fileKey. Use the returned fileKey to target a specific file in other tools.",
     async (): Promise<ToolResult> => {
       try {
         let files = node.listConnectedFiles();
@@ -282,19 +282,15 @@ export function registerTools(server: McpServer, node: Node, port: number): void
     }): Promise<ToolResult> => {
       const params: PluginParamsMap["get_design_context"] = {};
       if (depth !== undefined && depth >= 0) params.depth = depth;
-      if (componentDepth !== undefined && componentDepth >= 0) params.componentDepth = componentDepth;
+      if (componentDepth !== undefined && componentDepth >= 0)
+        params.componentDepth = componentDepth;
       if (includeHidden !== undefined) params.includeHidden = includeHidden;
       if (compact !== undefined) params.compact = compact;
       if (includeTextSegments !== undefined) params.includeTextSegments = includeTextSegments;
       if (dedupeStyles !== undefined) params.dedupeStyles = dedupeStyles;
       if (dedupeComponents !== undefined) params.dedupeComponents = dedupeComponents;
       return renderResponse(() =>
-        node.sendWithParams(
-          "get_design_context",
-          nodeId ? [nodeId] : undefined,
-          params,
-          fileKey
-        )
+        node.sendWithParams("get_design_context", nodeId ? [nodeId] : undefined, params, fileKey)
       );
     }
   );
@@ -311,12 +307,10 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "get_local_components",
-    "List local COMPONENT and COMPONENT_SET definitions across all pages or one specified pageId (dynamic-page safe). On large multi-page files, pass pageId to avoid loading unrelated pages. Supports optional query, limit (with early page stop when reached), and includeComponentSets.",
+    "List local COMPONENT and COMPONENT_SET definitions across all pages or one specified pageId (dynamic-page safe). On large multi-page files, pass pageId to avoid loading unrelated pages. Supports optional query, limit (caps components and componentSets independently, with early page stop once reached), and includeComponentSets.",
     toolInputSchemas.get_local_components.shape,
     async ({ fileKey, ...params }): Promise<ToolResult> =>
-      renderResponse(() =>
-        node.sendWithParams("get_local_components", undefined, params, fileKey)
-      )
+      renderResponse(() => node.sendWithParams("get_local_components", undefined, params, fileKey))
   );
 
   server.tool(
@@ -331,7 +325,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "reorder_nodes",
-    "Reorder one or more nodes within their parent container's layer stack (bringToFront, sendToBack, bringForward, sendBackward).",
+    "Reorder one or more nodes within their parent container's layer stack (bringToFront, sendToBack, bringForward, sendBackward). Unavailable in Dev Mode (read-only).",
     reorderNodesShape.shape,
     async (args): Promise<ToolResult> => {
       const parsed = parseToolInput(toolInputSchemas.reorder_nodes, args);
@@ -368,7 +362,7 @@ export function registerTools(server: McpServer, node: Node, port: number): void
 
   server.tool(
     "export_tokens",
-    "Export local Figma variables and solid paint styles as nested JSON or CSS :root custom properties. Properly resolves VARIABLE_ALIAS references across all collections.",
+    "Export local Figma variables and solid paint styles as nested JSON or CSS :root custom properties. CSS mode resolves VARIABLE_ALIAS references to var(...) across collections; JSON mode preserves VARIABLE_ALIAS objects with aliasName and includes _styles.text entries for local text styles.",
     toolInputSchemas.export_tokens.shape,
     async ({ format, modeName, fileKey }): Promise<ToolResult> =>
       renderResponse(() =>
