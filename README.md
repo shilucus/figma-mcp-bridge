@@ -95,61 +95,70 @@ The plugin runs in Figma Design, Dev Mode and FigJam. Each group starts with a *
 | `list_files`         | List all connected Figma files (supports multi-file workflows)         |
 | `get_metadata`       | Get file name, pages, and current page info                            |
 | `get_document`       | Get the current Figma page document tree                               |
-| `get_node`           | Get a specific Figma node by ID (colon format, e.g. `4029:12345`)      |
+| `get_node`           | Get one or more Figma nodes by ID (colon format, e.g. `4029:12345`)    |
 | `get_design_context` | Get a depth-limited tree optimized for understanding design context    |
 | `get_layout_tree`    | Read absolute transforms and layout bounds for every node under a root |
+| `search_nodes`       | Search nodes in the current page or a subtree by name, text, or type   |
+| `get_annotations`    | Read Dev Mode / designer annotations under a node or the current page  |
 | `get_screenshot`     | Export nodes as PNG/SVG/JPG/PDF (base64-encoded)                       |
 | `save_screenshots`   | Export and save screenshots directly to the local filesystem           |
 
+- `list_files` returns `fileKey`, `fileName`, and `pluginVersion` (when reported); local/dev plugins and unsaved drafts may register under an `unsaved-*` session key when Figma omits `figma.fileKey`.
+- `get_node` accepts `nodeId` or batch `nodeIds`, plus `depth`, `compact` (default `false`), `includeHidden` (default `false`), `includeTextSegments` (default `false`), and `includePrototype` (see [Prototyping](#prototyping)); batch calls isolate unfound/non-loadable IDs in `missing`.
+- `get_design_context` supports `depth` (default `2`), `componentDepth`, `compact` (default `true`), `includeHidden` (default `false`), `includeTextSegments` (`"auto"` default, `true`, or `false`), `dedupeStyles`, and `dedupeComponents`.
 - `get_layout_tree` and `get_screenshot` are separate calls, so the document can change between them.
-- `get_screenshot` accepts `nodeId` or `nodeIds`; omit both to export the current selection.
-- `save_screenshots` writes only inside the MCP server's working directory and refuses to replace an existing file unless the item sets `overwrite: true`.
+- `get_screenshot` accepts `nodeId` or `nodeIds`; omit both to export the current selection. `scale` must satisfy `0 < scale <= 4` (default `2`). In batch mode, per-node lookup failures are reported in `missing`, and per-node export errors or non-exportable `PAGE` nodes are isolated in `failed`.
+- `save_screenshots` writes only inside the MCP server's working directory and refuses to replace an existing file unless the item sets `overwrite: true`. `scale` must satisfy `0 < scale <= 4` (default `2`), and batch failures are reported per item in `results` (`succeeded` / `failed`).
 - `get_screenshot` and `save_screenshots` report the node's `width`/`height`, not the image's. A PNG or JPG is about `width × scale` by `height × scale` pixels, larger when effects such as shadows extend past the node.
-- `get_node` with `includePrototype: true` also returns the node's prototype interactions (see [Prototyping](#prototyping)).
 
 ### Selection and viewport
 
 **Works in:** Figma Design, Dev Mode and FigJam. These tools never change the document.
 
-| Tool                        | Description                                  |
-| --------------------------- | -------------------------------------------- |
-| `get_selection`             | Get the currently selected nodes in Figma    |
-| `set_selection`             | Set the page selection to a list of node IDs |
-| `scroll_and_zoom_into_view` | Frame the viewport around the given nodes    |
+| Tool                        | Description                                      |
+| --------------------------- | ------------------------------------------------ |
+| `get_selection`             | Get the currently selected nodes in Figma        |
+| `set_selection`             | Set the page selection to a list of node IDs     |
+| `scroll_and_zoom_into_view` | Frame the viewport around the given nodes        |
+| `navigate_to_page`          | Switch the active page by `pageId` or `pageName` |
 
 ### Pages, frames and nodes
 
 **Works in:** Figma Design and FigJam.
 
-| Tool                    | Description                                                                                              |
-| ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| `create_page`           | Create a new page in the document, optionally switching to it                                            |
-| `create_frame`          | Create a new frame, optionally under a parent                                                            |
-| `create_section`        | Create a section — a named, resizable container (Figma and FigJam)                                       |
-| `create_shape`          | Create a rectangle, ellipse, or line                                                                     |
-| `set_node_properties`   | Patch common node properties: name, position, size, visibility, opacity, corner radius (single or batch) |
-| `set_node_visibility`   | Show or hide specific nodes                                                                              |
-| `duplicate_nodes`       | Duplicate nodes in place                                                                                 |
-| `duplicate_with_offset` | Duplicate nodes and move each duplicate by a fixed offset                                                |
-| `reparent_nodes`        | Move nodes into another parent                                                                           |
-| `group_nodes`           | Wrap a list of nodes (sharing a parent) in a new group                                                   |
-| `ungroup_node`          | Ungroup a group or frame — children move up to its parent                                                |
-| `delete_nodes`          | Delete nodes with explicit confirmation                                                                  |
+| Tool                    | Description                                                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `create_page`           | Create a new page in the document, optionally switching to it                                                               |
+| `create_frame`          | Create a new frame, optionally under a parent                                                                               |
+| `create_section`        | Create a section — a named, resizable container (Figma and FigJam)                                                          |
+| `create_shape`          | Create a rectangle, ellipse, or line                                                                                        |
+| `set_node_properties`   | Patch common node properties: name, position, size, visibility, locked, blendMode, opacity, corner radius (single or batch) |
+| `set_node_visibility`   | Show or hide specific nodes                                                                                                 |
+| `duplicate_nodes`       | Duplicate nodes in place                                                                                                    |
+| `duplicate_with_offset` | Duplicate nodes and move each duplicate by a fixed offset                                                                   |
+| `reparent_nodes`        | Move nodes into another parent                                                                                              |
+| `reorder_nodes`         | Reorder one or more nodes within their parent's layer stack (`bringToFront`, `sendToBack`, `bringForward`, `sendBackward`)  |
+| `group_nodes`           | Wrap a list of nodes (sharing a parent) in a new group                                                                      |
+| `ungroup_node`          | Ungroup a group or frame — children move up to its parent                                                                   |
+| `delete_nodes`          | Delete nodes with explicit confirmation                                                                                     |
 
 - `create_page` returns the new page's ID — pass it as `parentId` to `create_frame` / `create_text` / `create_shape` / `create_image` to author content on that page without switching the editor.
-- `set_node_properties` accepts either `nodeId` or a `nodeIds` array to apply the same property changes to several nodes in one call.
+- `set_node_properties` accepts either `nodeId` or a `nodeIds` array to apply the same property changes (`name`, `x`, `y`, `width`, `height`, `rotation`, `opacity`, `visible`, `locked`, `blendMode`, `cornerRadius`) to several nodes in one call.
 - `duplicate_nodes` and `duplicate_with_offset` place each copy right after its original in the same parent, so the offset is in that parent's coordinates. Layers inside an instance cannot be duplicated; duplicate the instance instead.
 - `delete_nodes` is intentionally gated behind `confirm: true`.
 
 ### Text
 
-**Works in:** Figma Design and FigJam.
+**Works in:** `get_fonts` is read-only and works in Figma Design, Dev Mode and FigJam. Every other tool in this group works in Figma Design and FigJam.
 
 | Tool                  | Description                                                                         |
 | --------------------- | ----------------------------------------------------------------------------------- |
+| `get_fonts`           | Count unique font family/style pairs used in the current page or a subtree          |
 | `create_text`         | Create a new text node                                                              |
 | `set_text_content`    | Replace the contents of a text node (TEXT, FigJam sticky, or shape label)           |
 | `set_text_properties` | Patch font, size, alignment, auto-resize, color, and bounds on text nodes/sublayers |
+
+- `get_fonts` accepts an optional `nodeId` scope and `includeHidden` (default `false`), resolving mixed-font text ranges when available.
 
 - `set_text_content` / `set_text_properties` edit a TEXT node's content directly, or the text sublayer of a FigJam STICKY / SHAPE_WITH_TEXT node. Alignment and auto-resize are TEXT-node-only — they return a clear error on stickies and shapes (x/y/width/height still apply to the containing node).
 - Text edits automatically load the fonts currently used by the target text node before applying the new content.
@@ -193,12 +202,13 @@ The plugin runs in Figma Design, Dev Mode and FigJam. Each group starts with a *
 
 ### Styles and variables
 
-**Works in:** `get_styles` and `get_variable_defs` are read-only and work everywhere; FigJam exposes fewer styles and may return no variables. Every other tool in this group is Figma Design only.
+**Works in:** `get_styles`, `get_variable_defs` and `export_tokens` are read-only and work everywhere; FigJam exposes fewer styles and may return no variables. Every other tool in this group is Figma Design only.
 
 | Tool                         | Description                                                                                         |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- |
 | `get_styles`                 | Get all local paint, text, effect, and grid styles                                                  |
 | `get_variable_defs`          | Get all variable collections, modes, and values (design tokens)                                     |
+| `export_tokens`              | Export local variables and styles as nested JSON or CSS `:root` custom properties                   |
 | `create_variable_collection` | Create a local variable collection with named modes (e.g. Light and Dark)                           |
 | `update_variable_collection` | Rename a collection, or rename, add, and remove its modes                                           |
 | `create_variables`           | Create up to 200 COLOR/FLOAT/STRING/BOOLEAN variables with per-mode values or aliases               |
@@ -224,27 +234,33 @@ The plugin runs in Figma Design, Dev Mode and FigJam. Each group starts with a *
 - `update_style` rejects fields that do not belong to the style's type (for example `fontSize` on an effect style) and returns the previous values. `delete_styles` and `delete_variables` require `confirm: true`; nodes keep the last values but lose the link.
 - `apply_paint_style` accepts `nodeId` or `nodeIds`, a local `styleId` (ID from `get_styles` or exact name), and `target` (`fill` default, or `stroke`). It applies the native style (replacing paints on the selected target) and reports the linked ID; a batch reports successes and per-node errors. `apply_text_style` only accepts TEXT nodes, and `apply_effect_style` any node with effects. None of them import shared libraries or style individual text ranges.
 - `get_node` and `get_design_context` report style links (`styles.fillStyleId`, `strokeStyleId`, `textStyleId`, `effectStyleId`, `gridStyleId`), variable bindings (`styles.boundVariables`), pinned modes (`styles.explicitVariableModes`), and component property references, for independent verification. An empty ID means unlinked; `mixed` means the property has mixed values across the node.
+- `export_tokens` defaults to `format: "json"`, keeping `VARIABLE_ALIAS` references with `aliasName` and including local solid paint styles under `_styles.paint` and local text styles under `_styles.text`. With `format: "css"` (and optional `modeName`), it emits `:root` custom properties with `var(...)` references for aliases; in FigJam, it falls back to empty text styles when `getLocalTextStylesAsync` is unavailable.
 
 ### Components
 
-**Works in:** Figma Design only.
+**Works in:** `get_local_components` is read-only and works in Figma Design, Dev Mode and FigJam. Every other tool in this group is Figma Design only.
 
-| Tool                         | Description                                                                   |
-| ---------------------------- | ----------------------------------------------------------------------------- |
-| `create_component_from_node` | Convert a frame (or other eligible node) into a Component in place            |
-| `combine_as_variants`        | Combine Components into a Component Set (Variants) and lay the variants out   |
-| `create_variant_matrix`      | Build every variant combination from one Component, laid out as a grid        |
-| `add_component_property`     | Add a text, boolean, instance-swap, or variant property and bind it to layers |
-| `edit_component_property`    | Rename a component property or change its default or preferred values         |
-| `delete_component_property`  | Delete a component property with explicit confirmation                        |
-| `create_instance`            | Place an instance of a Component or a chosen variant, with property values    |
-| `set_instance_properties`    | Set variant, text, boolean, and instance-swap values on instances             |
+| Tool                         | Description                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------------ |
+| `get_local_components`       | List local Component and Component Set definitions (all pages or one `pageId`) |
+| `create_component_from_node` | Convert a frame (or other eligible node) into a Component in place             |
+| `combine_as_variants`        | Combine Components into a Component Set (Variants) and lay the variants out    |
+| `create_variant_matrix`      | Build every variant combination from one Component, laid out as a grid         |
+| `add_component_property`     | Add a text, boolean, instance-swap, or variant property and bind it to layers  |
+| `edit_component_property`    | Rename a component property or change its default or preferred values          |
+| `delete_component_property`  | Delete a component property with explicit confirmation                         |
+| `create_instance`            | Place an instance of a Component or a chosen variant, with property values     |
+| `set_instance_properties`    | Set variant, text, boolean, and instance-swap values on instances              |
+| `swap_component`             | Swap an existing Instance node to another local Component                      |
+| `detach_instance`            | Detach one or more Instance nodes into regular frames                          |
 
+- `get_local_components` accepts optional `pageId` (recommended on large multi-page files to avoid loading unrelated pages), `query`, `limit` (default `200`, max `1000`, which caps `components` and `componentSets` independently and stops scanning further pages once both caps are reached), and `includeComponentSets` (default `true`).
 - `create_component_from_node` converts one node in place and returns its new `nodeId` (the old ID no longer exists). An optional `name` such as `State=Hover` prepares it for `combine_as_variants`. It rejects nodes that are already components or component sets, or that sit inside a component, component set, or instance.
 - `combine_as_variants` takes 2+ `nodeIds` of components that are not already in a set and creates the set under `parentId` (default: the first component's parent). Figma stacks the variants at (0,0), so the tool lays them out in a `ROW` (default), `COLUMN` or `GRID` with `gap` (default 100) and 20 px padding, then resizes the set. `GRID` puts `columns` variants per row (default: the number of values of the first variant property). It returns the set ID and each variant's ID and position.
 - `create_variant_matrix` takes a standalone component and `axes` such as `{ "Type": ["Primary", "Secondary"], "State": ["Default", "Hover"] }` (up to 100 combinations). The component becomes the first variant and the others start as copies of it, laid out with the first property across and the rest down. If Figma rejects the set, the copies are removed and the component keeps its name.
 - Component properties live on the component set, so the property tools reject a variant and point to its set. Properties are referenced by display name (`Label`) or full key (`Label#12:3`). `add_component_property` can bind the new property to layers inside the component with `bindTo`: TEXT sets a text layer's characters, BOOLEAN its visibility, and INSTANCE_SWAP which component a nested instance shows. An INSTANCE_SWAP target must be an instance, so make a swappable icon its own component and place it with `create_instance` before converting the parent. Figma does not let a VARIANT property's default be edited (it is the top-left variant) or the property be deleted this way; `delete_component_property` requires `confirm: true`.
 - `create_instance` uses a component set's default variant unless `variant` picks another, and accepts `properties`, `parentId`, `x`, `y`, and `name`. `set_instance_properties` accepts `nodeId` or `nodeIds`, reads each value back, and returns the previous properties.
+- `swap_component` swaps a single `INSTANCE` (`nodeId`) to a local `COMPONENT` (`targetComponentId`). `detach_instance` accepts `nodeId` or `nodeIds` and detaches each instance in a batch with per-node errors.
 
 ### Prototyping
 
@@ -422,7 +438,7 @@ There are two main components to the Figma MCP Bridge:
 
 ### 1. The Figma Plugin
 
-The Figma plugin is the user interface for the Figma MCP Bridge. You run this inside the Figma file you want to use the MCP server for, and its responsible for getting you all the information you need.
+The Figma plugin is the user interface for the Figma MCP Bridge. You run this inside the Figma file you want to use the MCP server for, and its responsible for getting you all the information you need. Its panel also includes a **Jump to node** input for locating a node ID (`123:456` or `I12:34;56:78`) directly on the canvas.
 
 ### 2. The MCP Server
 
